@@ -5,6 +5,14 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.provider.DocumentsContract
+import android.widget.Toast
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import kotlin.math.roundToInt
+import androidx.compose.ui.unit.IntOffset
 import android.content.pm.PackageManager
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -219,7 +227,8 @@ data class HistoryDetail(
     val destDirUri: String? = null, // move: תיקיית היעד אליה הועבר הקובץ
     val originalParentUri: String? = null, // move: התיקייה המקורית ממנה הועבר
     val originalName: String? = null,
-    val fileName: String? = null
+    val fileName: String? = null,
+    val restored: Boolean = false // כבר שוחזר - לא ישוחזר פעמיים
 )
 
 data class HistoryEntry(
@@ -300,7 +309,8 @@ object AppPrefs {
                                     destDirUri = d.optString("destDirUri", null),
                                     originalParentUri = d.optString("originalParentUri", null),
                                     originalName = d.optString("originalName", null),
-                                    fileName = d.optString("fileName", null)
+                                    fileName = d.optString("fileName", null),
+                                    restored = d.optBoolean("restored", false)
                                 )
                             )
                         } catch (e: Exception) {
@@ -320,6 +330,27 @@ object AppPrefs {
         val chronological = getHistory(context).reversed().toMutableList()
         chronological.add(entry)
         val trimmed = if (chronological.size > MAX_HISTORY_ENTRIES) chronological.takeLast(MAX_HISTORY_ENTRIES) else chronological
+        saveHistory(context, trimmed)
+    }
+
+    // מוחק רשומה בודדת (לפי timestamp) - בלי לגעת בשאר.
+    fun deleteHistoryEntry(context: Context, timestamp: Long) {
+        val chronological = getHistory(context).reversed().filter { it.timestamp != timestamp }
+        saveHistory(context, chronological)
+    }
+
+    // מסמן פרטים שהצליחו להיות משוחזרים - כדי שלא ישוחזרו שוב ויוצגו כ"שוחזר".
+    fun markDetailsRestored(context: Context, timestamp: Long, succeeded: List<HistoryDetail>) {
+        if (succeeded.isEmpty()) return
+        val chronological = getHistory(context).reversed().map { e ->
+            if (e.timestamp != timestamp) e
+            else e.copy(details = e.details.map { d -> if (!d.restored && d in succeeded) d.copy(restored = true) else d })
+        }
+        saveHistory(context, chronological)
+    }
+
+    // כתיבה (מהישן לחדש) של כל הרשומות ל-SharedPreferences.
+    private fun saveHistory(context: Context, trimmed: List<HistoryEntry>) {
         val arr = JSONArray()
         trimmed.forEach { e ->
             val o = JSONObject()
@@ -340,6 +371,7 @@ object AppPrefs {
                 d.originalParentUri?.let { dObj.put("originalParentUri", it) }
                 d.originalName?.let { dObj.put("originalName", it) }
                 d.fileName?.let { dObj.put("fileName", it) }
+                if (d.restored) dObj.put("restored", true)
                 detailsArr.put(dObj)
             }
             o.put("details", detailsArr)
@@ -565,8 +597,15 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
     var folderMenuExpanded by remember { mutableStateOf(false) }
     // סוגר את חלונית החיפוש בכל מעבר מסך (כולל יציאה חזרה למסך הראשי) - כדי
     // שלא תישאר פתוחה כשהיא כבר לא רלוונטית במסך החדש.
+    // ---- היסטוריה: חיפוש וניקוי מופעלים מכפתורי הסרגל העליון ----
+    var historySearchQuery by remember { mutableStateOf("") }
+    var historyRefreshKey by remember { mutableStateOf(0) }
+    var showHistoryClearConfirm by remember { mutableStateOf(false) }
+    val historyHasItems = remember(historyRefreshKey, mode) { mode == AppMode.HISTORY && AppPrefs.getHistory(context).isNotEmpty() }
+
     LaunchedEffect(mode) {
         searchExpanded = false
+        historySearchQuery = ""
     }
 
     // ---- ביטול פעולה (Undo) ----
@@ -1137,6 +1176,10 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                         if ((mode == AppMode.RENAME && renameItems.isNotEmpty()) || (mode == AppMode.SORT && sortItems.isNotEmpty())) {
                             HeaderIconButton(Icons.Filled.Search, "חיפוש") { searchExpanded = !searchExpanded }
                         }
+                        if (historyHasItems) {
+                            HeaderIconButton(Icons.Filled.Search, "חיפוש בהיסטוריה") { searchExpanded = !searchExpanded }
+                            HeaderIconButton(Icons.Filled.DeleteSweep, "נקה היסטוריה") { showHistoryClearConfirm = true }
+                        }
                         if (mode == AppMode.RENAME && hasRenameFolder) {
                             HeaderIconButton(Icons.Filled.FolderOpen, "החלף תיקייה") { renameFolderPicker.launch(null) }
                         }
@@ -1167,6 +1210,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                         val (queryValue, onQueryChange, placeholder) = when (mode) {
                             AppMode.RENAME -> Triple(renameQuery, { s: String -> renameQuery = s }, "חפש קובץ...")
                             AppMode.SORT -> Triple(sortQuery, { s: String -> sortQuery = s }, "חפש שיר או אמן...")
+                            AppMode.HISTORY -> Triple(historySearchQuery, { s: String -> historySearchQuery = s }, "חיפוש לפי שם קובץ בכל ההיסטוריה...")
                             else -> Triple("", { _: String -> }, "")
                         }
                         HeaderSearchField(queryValue, placeholder, onQueryChange)
@@ -1374,7 +1418,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
 
                 // ---------- מסך היסטוריה ----------
                 AppMode.HISTORY -> {
-                    HistoryScreen(context = context)
+                    HistoryScreen(context = context, refreshKey = historyRefreshKey, searchQuery = historySearchQuery)
                 }
             }
             }
@@ -1481,6 +1525,25 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                     }
                 }
             }
+        )
+    }
+
+    // ---------- אישור ניקוי היסטוריה (מופעל מכפתור הסרגל העליון) ----------
+    if (showHistoryClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showHistoryClearConfirm = false },
+            title = { Text("ניקוי היסטוריה") },
+            text = { Text("למחוק את כל היסטוריית הפעולות? לא ניתן לבטל פעולה זו.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    AppPrefs.clearHistory(context)
+                    showHistoryClearConfirm = false
+                    searchExpanded = false
+                    historySearchQuery = ""
+                    historyRefreshKey++
+                }) { Text("מחק", color = ErrorColor) }
+            },
+            dismissButton = { TextButton(onClick = { showHistoryClearConfirm = false }) { Text("ביטול") } }
         )
     }
 
@@ -2064,9 +2127,10 @@ fun FileRenameCard(item: RenameItem, haptics: androidx.compose.ui.hapticfeedback
             Checkbox(checked = item.checked.value, onCheckedChange = null, colors = CheckboxDefaults.colors(checkedColor = Primary, uncheckedColor = colors.mutedText, checkmarkColor = Color.White))
             Spacer(modifier = Modifier.width(4.dp))
             Column(modifier = Modifier.weight(1f)) {
-                NameRow("לפני", item.oldName, false)
+                // שמות מלאים (בלי חיתוך), באותו אופן כמו נתיב היעד בכרטיס המיון.
+                NameRow("לפני", item.oldName, false, maxLines = Int.MAX_VALUE, fontSize = 12.sp)
                 Spacer(modifier = Modifier.height(3.dp))
-                NameRow("אחרי", item.newName, true)
+                NameRow("אחרי", item.newName, true, maxLines = Int.MAX_VALUE, fontSize = 12.sp)
             }
         }
     }
@@ -2473,72 +2537,90 @@ fun ThemeChip(label: String, selected: Boolean, onClick: () -> Unit) {
 
 // ==================== מסך היסטוריה ====================
 @Composable
-fun HistoryScreen(context: Context) {
+fun HistoryScreen(context: Context, refreshKey: Int, searchQuery: String) {
+    // החיפוש וניקוי ההיסטוריה עברו לכפתורים בסרגל העליון - ה-state שלהם
+    // (searchQuery, refreshKey ודיאלוג האישור) חי ב-AppRoot ומועבר לכאן.
     val colors = LocalAppColors.current
     val scope = rememberCoroutineScope()
-    var refreshKey by remember { mutableStateOf(0) }
-    val history = remember(refreshKey) { AppPrefs.getHistory(context) }
+    // localRefresh - רענון פנימי אחרי מחיקת רשומה בודדת / סימון "שוחזר"
+    var localRefresh by remember { mutableStateOf(0) }
+    val history = remember(refreshKey, localRefresh) { AppPrefs.getHistory(context) }
     val dateFormat = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("he")) }
 
     var expandedId by remember { mutableStateOf<Long?>(null) }
-    var showClearConfirm by remember { mutableStateOf(false) }
+    // סינון לפי סוג פעולה: all / rename / sort / failed
+    var typeFilter by remember { mutableStateOf("all") }
     // ה-List<HistoryDetail> הוא הסט שבאמת ישוחזר - או כל הפרטים של הרשומה
     // (שחזור מלא) או רק תת-קבוצה שנבחרה (שחזור פרטני).
     var restoreTarget by remember { mutableStateOf<Pair<HistoryEntry, List<HistoryDetail>>?>(null) }
     var restoreResultText by remember { mutableStateOf<String?>(null) }
-    var searchQuery by remember { mutableStateOf("") }
 
     // חיפוש גלובלי לפי שם קובץ על פני כל הרשומות - בודק גם את שם הקובץ "לפני"
     // וגם "אחרי" בכל פרט בתוך כל רשומה, לא רק את כותרת הרשומה עצמה.
-    val filteredHistory = remember(history, searchQuery) {
-        if (searchQuery.isBlank()) history
-        else history.filter { entry ->
-            entry.details.any { d ->
-                d.displayFrom.contains(searchQuery, ignoreCase = true) || d.displayTo.contains(searchQuery, ignoreCase = true)
+    val filteredHistory = remember(history, searchQuery, typeFilter) {
+        history
+            .filter { entry ->
+                when (typeFilter) {
+                    "rename" -> entry.type == "rename"
+                    "sort" -> entry.type == "sort"
+                    "failed" -> entry.failedCount > 0
+                    else -> true
+                }
+            }
+            .filter { entry ->
+                searchQuery.isBlank() || entry.details.any { d ->
+                    d.displayFrom.contains(searchQuery, ignoreCase = true) || d.displayTo.contains(searchQuery, ignoreCase = true)
+                }
+            }
+    }
+
+    // קיבוץ לפי יום: היום / אתמול / השבוע (2-6 ימים אחורה) / מוקדם יותר.
+    val listItems = remember(filteredHistory) {
+        fun dayStart(ts: Long): Long = Calendar.getInstance().apply {
+            timeInMillis = ts
+            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val todayStart = dayStart(System.currentTimeMillis())
+        val dayMs = 24L * 60 * 60 * 1000
+        fun labelOf(ts: Long): String {
+            val diffDays = ((todayStart - dayStart(ts)) / dayMs).toInt()
+            return when {
+                diffDays <= 0 -> "היום"
+                diffDays == 1 -> "אתמול"
+                diffDays < 7 -> "השבוע"
+                else -> "מוקדם יותר"
             }
         }
+        val out = mutableListOf<HistoryListItem>()
+        var lastLabel: String? = null
+        filteredHistory.forEach { e ->
+            val label = labelOf(e.timestamp)
+            if (label != lastLabel) { out.add(HistoryListItem.Header(label)); lastLabel = label }
+            out.add(HistoryListItem.Entry(e))
+        }
+        out
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("פעולות אחרונות (עד $MAX_HISTORY_ENTRIES)", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = colors.mutedText)
-            if (history.isNotEmpty()) {
-                TextButton(onClick = { showClearConfirm = true }) {
-                    Text("נקה היסטוריה", fontSize = 12.sp, color = ErrorColor)
-                }
-            }
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-
+        Text(
+            "פעולות אחרונות (עד $MAX_HISTORY_ENTRIES)",
+            fontSize = 13.sp, fontWeight = FontWeight.Bold, color = colors.mutedText
+        )
         if (history.isNotEmpty()) {
-            Surface(shape = RoundedCornerShape(12.dp), color = colors.cardBg, shadowElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
-                Row(modifier = Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Search, contentDescription = null, tint = colors.mutedText, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    BasicTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        singleLine = true,
-                        textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp, color = if (colors.isDark) Color.White else Color.Black),
-                        cursorBrush = androidx.compose.ui.graphics.SolidColor(Primary),
-                        modifier = Modifier.weight(1f).padding(vertical = 12.dp),
-                        decorationBox = { innerTextField ->
-                            Box {
-                                if (searchQuery.isEmpty()) {
-                                    Text("חיפוש לפי שם קובץ בכל ההיסטוריה...", fontSize = 13.sp, color = colors.mutedText)
-                                }
-                                innerTextField()
-                            }
-                        }
-                    )
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(26.dp)) {
-                            Icon(Icons.Filled.Close, contentDescription = "נקה", tint = colors.mutedText, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
+            Text(
+                "החלק רשומה הצידה כדי למחוק אותה",
+                fontSize = 11.sp, color = colors.mutedText, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
+            )
+            // צ'יפים לסינון לפי סוג פעולה
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ThemeChip("הכל", typeFilter == "all") { typeFilter = "all" }
+                ThemeChip("שינוי שמות", typeFilter == "rename") { typeFilter = "rename" }
+                ThemeChip("מיון", typeFilter == "sort") { typeFilter = "sort" }
+                ThemeChip("עם כשלונות", typeFilter == "failed") { typeFilter = "failed" }
             }
-            Spacer(modifier = Modifier.height(8.dp))
         }
 
         if (restoreResultText != null) {
@@ -2548,45 +2630,53 @@ fun HistoryScreen(context: Context) {
         if (history.isEmpty()) {
             EmptyState(Icons.Filled.History, "אין פעולות עדיין")
         } else if (filteredHistory.isEmpty()) {
-            EmptyState(Icons.Filled.SearchOff, "אין תוצאות לחיפוש")
+            EmptyState(Icons.Filled.SearchOff, "אין תוצאות")
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(filteredHistory) { entry ->
-                    HistoryRow(
-                        entry = entry,
-                        dateFormat = dateFormat,
-                        expanded = expandedId == entry.timestamp || searchQuery.isNotBlank(),
-                        onToggleExpand = { expandedId = if (expandedId == entry.timestamp) null else entry.timestamp },
-                        onRestoreAllClick = { restoreTarget = entry to entry.details },
-                        onRestoreSelectedClick = { selected -> restoreTarget = entry to selected }
-                    )
+                items(listItems, key = { item ->
+                    when (item) {
+                        is HistoryListItem.Header -> "h_${item.label}"
+                        is HistoryListItem.Entry -> "e_${item.entry.timestamp}"
+                    }
+                }) { item ->
+                    when (item) {
+                        is HistoryListItem.Header -> Text(
+                            item.label, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.mutedText,
+                            modifier = Modifier.padding(top = 6.dp, start = 4.dp)
+                        )
+                        is HistoryListItem.Entry -> {
+                            val entry = item.entry
+                            SwipeToDeleteBox(onDelete = {
+                                AppPrefs.deleteHistoryEntry(context, entry.timestamp)
+                                if (expandedId == entry.timestamp) expandedId = null
+                                localRefresh++
+                            }) {
+                                HistoryRow(
+                                    entry = entry,
+                                    dateFormat = dateFormat,
+                                    expanded = expandedId == entry.timestamp || searchQuery.isNotBlank(),
+                                    onToggleExpand = { expandedId = if (expandedId == entry.timestamp) null else entry.timestamp },
+                                    onRestoreAllClick = { restoreTarget = entry to entry.details.filter { !it.restored } },
+                                    onRestoreSelectedClick = { selected -> restoreTarget = entry to selected }
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
-    if (showClearConfirm) {
-        AlertDialog(
-            onDismissRequest = { showClearConfirm = false },
-            title = { Text("ניקוי היסטוריה") },
-            text = { Text("למחוק את כל היסטוריית הפעולות? לא ניתן לבטל פעולה זו.") },
-            confirmButton = {
-                TextButton(onClick = { AppPrefs.clearHistory(context); showClearConfirm = false; refreshKey++ }) { Text("מחק", color = ErrorColor) }
-            },
-            dismissButton = { TextButton(onClick = { showClearConfirm = false }) { Text("ביטול") } }
-        )
-    }
-
     val target = restoreTarget
     if (target != null) {
         val (targetEntry, targetDetails) = target
-        val isPartial = targetDetails.size != targetEntry.details.size
+        val isPartial = targetDetails.size != targetEntry.details.count { !it.restored }
         AlertDialog(
             onDismissRequest = { restoreTarget = null },
             title = { Text(if (isPartial) "שחזור פרטני" else "שחזור פעולה") },
             text = {
                 Text(
-                    if (isPartial) "לשחזר ${targetDetails.size} מתוך ${targetEntry.details.size} קבצים? הם יוחזרו למיקומם/לשמם הקודם."
+                    if (isPartial) "לשחזר ${targetDetails.size} מתוך ${targetEntry.details.count { !it.restored }} קבצים? הם יוחזרו למיקומם/לשמם הקודם."
                     else "לשחזר את הפעולה הזו (${targetDetails.size} קבצים)? הקבצים יוחזרו למיקומם/לשמם הקודם."
                 )
             },
@@ -2594,7 +2684,9 @@ fun HistoryScreen(context: Context) {
                 TextButton(onClick = {
                     restoreTarget = null
                     scope.launch {
-                        val (ok, failed) = withContext(Dispatchers.IO) { restoreHistoryDetails(context, targetDetails) }
+                        val (ok, failed, succeeded) = withContext(Dispatchers.IO) { restoreHistoryDetails(context, targetDetails) }
+                        AppPrefs.markDetailsRestored(context, targetEntry.timestamp, succeeded)
+                        localRefresh++
                         restoreResultText = "שוחזרו $ok קבצים" + if (failed > 0) ", $failed נכשלו" else ""
                     }
                 }) { Text("שחזר") }
@@ -2617,8 +2709,18 @@ fun HistoryRow(
     // מצב "בחירה פרטנית" מקומי לרשומה הזו - מאופס אם הרשומה עצמה מתחלפת
     // (timestamp שונה, למשל אחרי ניקוי/הוספה להיסטוריה).
     var selectMode by remember(entry.timestamp) { mutableStateOf(false) }
-    val checkedStates = remember(entry.timestamp) { entry.details.map { mutableStateOf(true) } }
+    // פרטים שכבר שוחזרו מתחילים כלא-מסומנים ואי אפשר לסמן אותם שוב.
+    val checkedStates = remember(entry) { entry.details.map { mutableStateOf(!it.restored) } }
     val selectedCount = checkedStates.count { it.value }
+    val activeCount = entry.details.count { !it.restored }
+    val allRestored = entry.details.isNotEmpty() && activeCount == 0
+    val context = LocalContext.current
+    fun openFolderOf(d: HistoryDetail) {
+        val target = if (d.kind == "move") d.destDirUri else d.folderUri
+        if (!openFolderInFiles(context, target)) {
+            Toast.makeText(context, "לא ניתן לפתוח את התיקייה באפליקציית הקבצים", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     Surface(
         shape = RoundedCornerShape(14.dp), color = colors.cardBg, shadowElevation = 1.dp,
@@ -2654,6 +2756,12 @@ fun HistoryRow(
                         )
                     }
                 }
+                if (allRestored) {
+                    Surface(shape = RoundedCornerShape(50), color = colors.newChip) {
+                        Text("שוחזרה", modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp), fontSize = 10.sp, color = Primary, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
                 if (entry.failedCount > 0) {
                     Surface(shape = RoundedCornerShape(50), color = colors.warnChip) {
                         Text("${entry.failedCount} נכשלו", modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp), fontSize = 10.sp, color = colors.warnText, fontWeight = FontWeight.Bold)
@@ -2672,27 +2780,27 @@ fun HistoryRow(
 
                 if (!selectMode) {
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        entry.details.forEach { d -> HistoryDetailLine(d, colors) }
+                        entry.details.forEach { d -> HistoryDetailLine(d, colors, onOpenFolder = { openFolderOf(d) }) }
                     }
                 } else {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val allSelected = selectedCount == checkedStates.size
+                        val allSelected = selectedCount == activeCount
                         TextButton(onClick = {
                             val newValue = !allSelected
-                            checkedStates.forEach { it.value = newValue }
+                            checkedStates.forEachIndexed { i, s -> if (!entry.details[i].restored) s.value = newValue }
                         }) {
                             Text(if (allSelected) "בטל הכל" else "בחר הכל", fontSize = 11.sp, color = Primary)
                         }
-                        Text("$selectedCount / ${checkedStates.size} נבחרו", fontSize = 11.sp, color = colors.mutedText)
+                        Text("$selectedCount / $activeCount נבחרו", fontSize = 11.sp, color = colors.mutedText)
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         entry.details.forEachIndexed { index, d ->
                             Surface(
-                                onClick = { checkedStates[index].value = !checkedStates[index].value },
+                                onClick = { if (!d.restored) checkedStates[index].value = !checkedStates[index].value },
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (checkedStates[index].value) colors.newChip else colors.bg
                             ) {
@@ -2703,6 +2811,7 @@ fun HistoryRow(
                                     Checkbox(
                                         checked = checkedStates[index].value,
                                         onCheckedChange = { checkedStates[index].value = it },
+                                        enabled = !d.restored,
                                         modifier = Modifier.size(28.dp)
                                     )
                                     Spacer(modifier = Modifier.width(2.dp))
@@ -2715,13 +2824,15 @@ fun HistoryRow(
 
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (!selectMode) {
+                    if (allRestored) {
+                        Text("כל הקבצים ברשומה זו כבר שוחזרו", fontSize = 11.sp, color = colors.mutedText, modifier = Modifier.padding(vertical = 8.dp))
+                    } else if (!selectMode) {
                         TextButton(onClick = onRestoreAllClick) {
                             Icon(Icons.Filled.Undo, contentDescription = null, tint = Primary, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("שחזר הכל", color = Primary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text(if (activeCount < entry.details.size) "שחזר את הנותרים ($activeCount)" else "שחזר הכל", color = Primary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
-                        if (entry.details.size > 1) {
+                        if (activeCount > 1) {
                             TextButton(onClick = { selectMode = true }) {
                                 Icon(Icons.Filled.Checklist, contentDescription = null, tint = colors.mutedText, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -2755,32 +2866,92 @@ fun HistoryRow(
 // נפרדים עם רקע עדין לכל אחד, וחץ ביניהם), במקום טקסט "מ ← ל" רציף אחד
 // שקשה להבחין בו איפה נגמר השם הישן ואיפה מתחיל החדש.
 @Composable
-private fun HistoryDetailLine(d: HistoryDetail, colors: AppColors, modifier: Modifier = Modifier) {
+private fun HistoryDetailLine(
+    d: HistoryDetail, colors: AppColors, modifier: Modifier = Modifier,
+    onOpenFolder: (() -> Unit)? = null
+) {
     // שתי שורות מוערמות (ולא שני צ'יפים זה לצד זה שחותכים את השם): למעלה "מה
-    // היה", למטה "מה נהיה" - כל אחת עם תווית מפורשת, ועד 2 שורות לשם ארוך.
+    // היה", למטה "מה נהיה" - כל אחת עם תווית מפורשת. שמות מלאים בלי חיתוך.
+    // פרט שכבר שוחזר מוצג עמום עם תגית "שוחזר"; כפתור תיקייה פותח אותה בקבצים.
     val isMove = d.kind == "move"
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Row(verticalAlignment = Alignment.Top) {
-            Text(
-                if (isMove) "קובץ" else "לפני", fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                color = colors.mutedText, modifier = Modifier.width(34.dp).padding(top = 1.dp)
-            )
-            Text(
-                d.displayFrom, fontSize = 12.sp, color = colors.mutedText,
-                maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
-            )
+    Row(modifier = modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(
+            modifier = Modifier.weight(1f).graphicsLayer { alpha = if (d.restored) 0.5f else 1f },
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(verticalAlignment = Alignment.Top) {
+                Text(
+                    if (isMove) "קובץ" else "לפני", fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                    color = colors.mutedText, modifier = Modifier.width(34.dp).padding(top = 1.dp)
+                )
+                Text(d.displayFrom, fontSize = 12.sp, color = colors.mutedText, modifier = Modifier.weight(1f))
+            }
+            Row(verticalAlignment = Alignment.Top) {
+                Text(
+                    if (isMove) "אל" else "אחרי", fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                    color = Primary, modifier = Modifier.width(34.dp).padding(top = 1.dp)
+                )
+                Text(
+                    if (isMove) historyDestPath(d) else d.displayTo,
+                    fontSize = 12.sp, color = Primary, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f)
+                )
+            }
+            if (d.restored) {
+                Text("✓ שוחזר", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Primary)
+            }
         }
-        Row(verticalAlignment = Alignment.Top) {
-            Text(
-                if (isMove) "אל" else "אחרי", fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                color = Primary, modifier = Modifier.width(34.dp).padding(top = 1.dp)
-            )
-            Text(
-                if (isMove) historyDestPath(d) else d.displayTo,
-                fontSize = 12.sp, color = Primary, fontWeight = FontWeight.Medium,
-                maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
-            )
+        if (onOpenFolder != null) {
+            IconButton(onClick = onOpenFolder, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Filled.FolderOpen, contentDescription = "פתח תיקייה", tint = colors.mutedText, modifier = Modifier.size(18.dp))
+            }
         }
+    }
+}
+
+// פריט ברשימת ההיסטוריה המקובצת: כותרת יום או רשומה.
+private sealed class HistoryListItem {
+    data class Header(val label: String) : HistoryListItem()
+    data class Entry(val entry: HistoryEntry) : HistoryListItem()
+}
+
+// עוטף רשומה בהחלקה הצידה (לשני הכיוונים) למחיקה: גוררים מעבר לסף - נמחקת,
+// אחרת חוזרת למקומה. מאחורי הכרטיס נחשף רקע אדום עם אייקון פח.
+@Composable
+private fun SwipeToDeleteBox(onDelete: () -> Unit, content: @Composable () -> Unit) {
+    val offsetX = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    var widthPx by remember { mutableStateOf(1f) }
+    val currentOnDelete by rememberUpdatedState(onDelete)
+    Box(modifier = Modifier.fillMaxWidth().onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }) {
+        Box(
+            modifier = Modifier.matchParentSize().clip(RoundedCornerShape(14.dp)).background(ErrorColor),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Filled.Delete, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+        }
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = {
+                            scope.launch {
+                                if (kotlin.math.abs(offsetX.value) > widthPx * 0.4f) {
+                                    val dir = if (offsetX.value > 0) 1f else -1f
+                                    offsetX.animateTo(dir * widthPx, tween(150))
+                                    currentOnDelete()
+                                } else {
+                                    offsetX.animateTo(0f, tween(150))
+                                }
+                            }
+                        },
+                        onDragCancel = { scope.launch { offsetX.animateTo(0f, tween(150)) } }
+                    ) { change, dragAmount ->
+                        change.consume()
+                        scope.launch { offsetX.snapTo(offsetX.value + dragAmount) }
+                    }
+                }
+        ) { content() }
     }
 }
 
@@ -3273,10 +3444,12 @@ fun performUndo(context: Context, batch: UndoBatch) {
 // שחזור קבוצת פרטים שמורה בהיסטוריה - עובד דרך URIs שמורים, לא דורש שהאפליקציה
 // עדיין תחזיק הפניות חיות, ולכן עובד גם אחרי סגירת האפליקציה/זמן רב. מקבל
 // רשימת פרטים (לא רשומה שלמה) כדי לאפשר גם שחזור פרטני של חלק מהקבצים בלבד.
-fun restoreHistoryDetails(context: Context, details: List<HistoryDetail>): Pair<Int, Int> {
+fun restoreHistoryDetails(context: Context, details: List<HistoryDetail>): Triple<Int, Int, List<HistoryDetail>> {
     var success = 0
     var failed = 0
+    val succeeded = mutableListOf<HistoryDetail>()
     details.forEach { d ->
+        if (d.restored) return@forEach // כבר שוחזר בעבר - מדלגים (לא נספר ככישלון)
         val ok = try {
             when (d.kind) {
                 "rename" -> {
@@ -3309,7 +3482,26 @@ fun restoreHistoryDetails(context: Context, details: List<HistoryDetail>): Pair<
         } catch (e: Exception) {
             false
         }
-        if (ok) success++ else failed++
+        if (ok) { success++; succeeded.add(d) } else failed++
     }
-    return success to failed
+    return Triple(success, failed, succeeded)
+}
+
+// פותח תיקייה באפליקציית הקבצים של המכשיר. מחזיר false אם אין אפליקציה שיודעת
+// לפתוח (או שהמערכת מסרבת) - הקורא מציג הודעה.
+fun openFolderInFiles(context: Context, uriString: String?): Boolean {
+    if (uriString == null) return false
+    return try {
+        val uri = Uri.parse(uriString)
+        val docUri = if (DocumentsContract.isDocumentUri(context, uri)) uri
+        else DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri))
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        true
+    } catch (e: Exception) {
+        false
+    }
 }
