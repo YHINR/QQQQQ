@@ -45,12 +45,14 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -91,6 +93,8 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -200,11 +204,14 @@ data class UndoBatch(
     val onRefresh: suspend () -> Unit
 )
 
+data class DupEntry(val uri: Uri, val name: String)
+
 sealed class ConfirmStep {
     data class Preview(val stats: PreviewStats, val proceed: () -> Unit) : ConfirmStep()
     data class BigBatch(val count: Int, val proceed: () -> Unit) : ConfirmStep()
     data class LowSpace(val neededMb: Long, val availMb: Long, val proceed: () -> Unit) : ConfirmStep()
-    data class Duplicates(val count: Int, val onSkip: () -> Unit, val onOverwrite: () -> Unit) : ConfirmStep()
+    // entries = הקבצים הכפולים; onConfirm מקבל את קבוצת ה-URIs שהמשתמש בחר לדרוס (השאר מדולגים)
+    data class Duplicates(val entries: List<DupEntry>, val onConfirm: (Set<Uri>) -> Unit) : ConfirmStep()
 }
 
 // נתוני "מסך סיכום" המוצגים למשתמש לפני ביצוע פעולה בפועל - תמונת מצב גרפית
@@ -213,8 +220,12 @@ sealed class ConfirmStep {
 data class PreviewStats(
     val totalFiles: Int,
     val newFoldersCount: Int,
-    val duplicatesCount: Int
+    val duplicatesCount: Int? // null = הבדיקה עדיין רצה ברקע
 )
+
+// תוצאת בדיקות ההכנה למיון - כפילויות וגודל כולל. רצות ברקע מרגע הלחיצה,
+// כך שהדיאלוג הראשון מוצג מיד ולא אחרי שניות של המתנה.
+private data class SortPrep(val dups: Set<Uri>, val totalBytes: Long)
 
 // פרט בודד בתוך רשומת היסטוריה - שומר גם טקסט לתצוגה וגם URIs לשחזור אפשרי בעתיד.
 data class HistoryDetail(
@@ -231,6 +242,10 @@ data class HistoryDetail(
     val restored: Boolean = false // כבר שוחזר - לא ישוחזר פעמיים
 )
 
+// מיון שהתחיל ועדיין לא הסתיים - נשמר בתחילת הריצה ונמחק רק בסיומה התקין.
+// אם האפליקציה נסגרה באמצע, בפתיחה הבאה מציעים להמשיך עם הקבצים שנותרו.
+data class PendingSort(val rootUri: String, val folderUri: String, val uris: Set<String>, val total: Int, val time: Long)
+
 data class HistoryEntry(
     val type: String,
     val count: Int,
@@ -245,6 +260,7 @@ private const val KEY_DEFAULT_ROOT = "default_root_uri"
 private const val KEY_THEME_MODE = "theme_mode"
 private const val KEY_HISTORY = "history_entries"
 private const val KEY_IGNORE_LIST = "ignore_list"
+private const val KEY_PENDING_SORT = "pending_sort"
 private const val MAX_HISTORY_ENTRIES = 25
 
 object AppPrefs {
@@ -378,6 +394,38 @@ object AppPrefs {
             arr.put(o)
         }
         prefs(context).edit().putString(KEY_HISTORY, arr.toString()).apply()
+    }
+
+    // נשמר פעם אחת בתחילת המיון (לא אחרי כל קובץ) - מה שנותר מחושב בפתיחה הבאה
+    // לפי הקבצים שעדיין נמצאים בתיקיית המיון, כי קובץ שהועבר נמחק מהמקור.
+    // commit סינכרוני - חייב להיכתב לדיסק לפני שהמיון מתחיל. לקרוא מ-IO בלבד.
+    fun savePendingSort(context: Context, rootUri: String, folderUri: String, uris: List<String>) {
+        val o = JSONObject()
+        o.put("root", rootUri)
+        o.put("folder", folderUri)
+        o.put("time", System.currentTimeMillis())
+        o.put("total", uris.size)
+        val arr = JSONArray()
+        uris.forEach { arr.put(it) }
+        o.put("uris", arr)
+        prefs(context).edit().putString(KEY_PENDING_SORT, o.toString()).commit()
+    }
+
+    fun getPendingSort(context: Context): PendingSort? {
+        val raw = prefs(context).getString(KEY_PENDING_SORT, null) ?: return null
+        return try {
+            val o = JSONObject(raw)
+            val arr = o.getJSONArray("uris")
+            val set = HashSet<String>()
+            for (i in 0 until arr.length()) set.add(arr.getString(i))
+            PendingSort(o.getString("root"), o.getString("folder"), set, o.optInt("total", set.size), o.optLong("time", 0L))
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    fun clearPendingSort(context: Context) {
+        prefs(context).edit().remove(KEY_PENDING_SORT).apply()
     }
 
     fun clearHistory(context: Context) {
@@ -591,6 +639,11 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
     var isOperationRunning by remember { mutableStateOf(false) }
     var operationTitle by remember { mutableStateOf("") }
     var operationProgress by remember { mutableStateOf(0 to 0) }
+    // המתנה לבדיקות ההכנה (כפילויות/גודל) אחרי שהמשתמש כבר אישר - מציג חיווי ולא "קופא".
+    var isPreparing by remember { mutableStateOf(false) }
+    // ---- המשך מיון שהופסק: הצעה בפתיחה + קבצים לסימון אחרי הסריקה ----
+    var pendingResume by remember { mutableStateOf<PendingSort?>(null) }
+    var resumeUris by remember { mutableStateOf<Set<String>?>(null) }
 
     // ---- חיפוש בסרגל + תפריט החלפת תיקייה ----
     var searchExpanded by remember { mutableStateOf(false) }
@@ -619,6 +672,12 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
         ) {
             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+    }
+
+    // בפתיחה: אם נשאר מיון שלא הסתיים (האפליקציה נסגרה באמצע) - מציעים להמשיך.
+    LaunchedEffect(Unit) {
+        val pending = withContext(Dispatchers.IO) { AppPrefs.getPendingSort(context) }
+        if (pending != null) pendingResume = pending
     }
 
     // כפתור/קיצור מהמסך הראשי - קפיצה ישירה למצב מבוקש.
@@ -784,6 +843,28 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
         }
     }
 
+    // יוצאים ממצב מיון - מבטלים בחירה ממתינה של "המשך מיון".
+    LaunchedEffect(mode) {
+        if (mode != AppMode.SORT) resumeUris = null
+    }
+
+    // אחרי שהסריקה הסתיימה - מסמנים רק את הקבצים שנותרו מהמיון שהופסק.
+    LaunchedEffect(sortItems, isScanningSort, resumeUris) {
+        val wanted = resumeUris
+        if (wanted != null && !isScanningSort && sortItems.isNotEmpty()) {
+            var matched = 0
+            sortItems.forEach { item ->
+                val selected = item.documentFile.uri.toString() in wanted
+                item.checked.value = selected
+                if (selected) matched++
+            }
+            resumeUris = null
+            sortStatusOk = matched > 0
+            sortStatusText = if (matched > 0) "המשך מיון: נבחרו $matched קבצים שנותרו מהפעולה שהופסקה"
+            else "כל הקבצים מהפעולה שהופסקה כבר הועברו"
+        }
+    }
+
     // ---- ביצוע שינוי שמות בפועל ----
     fun runRename(items: List<RenameItem>) {
         // חוסם התחלת פעולה נוספת כל עוד פעולה קודמת עדיין רצה.
@@ -856,24 +937,36 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
         }
     }
 
-    fun continueAfterRenameDuplicateCheck(items: List<RenameItem>) {
-        val uri = renameFolderUri
-        if (uri == null) {
-            runRename(items)
-            return
+    // ---- המתנה לבדיקות ההכנה שרצות ברקע מרגע הלחיצה ----
+    // אם הן כבר הסתיימו (המצב הרגיל, בזמן שהמשתמש קורא את הסיכום) - חוזר מיד.
+    // אחרת מציג חיווי "בודק קבצים..." במקום להשאיר את המסך ללא תגובה.
+    suspend fun <T> awaitPrep(job: Deferred<T>): T? {
+        if (!job.isCompleted) {
+            operationTitle = "בודק קבצים..."
+            operationProgress = 0 to 0
+            isPreparing = true
         }
+        return try {
+            job.await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        } finally {
+            isPreparing = false
+        }
+    }
+
+    fun continueAfterRenameDuplicateCheck(items: List<RenameItem>, prep: Deferred<Set<Uri>>) {
         scope.launch {
-            val dupUris = withContext(Dispatchers.IO) { findRenameDuplicateTargets(context, uri, items) }
+            val dupUris = awaitPrep(prep) ?: emptySet()
             if (dupUris.isNotEmpty()) {
                 confirmStep = ConfirmStep.Duplicates(
-                    count = dupUris.size,
-                    onSkip = {
+                    entries = items.filter { it.documentFile.uri in dupUris }.map { DupEntry(it.documentFile.uri, it.oldName) },
+                    onConfirm = { overwrite ->
                         confirmStep = null
-                        runRename(items.filter { it.documentFile.uri !in dupUris })
-                    },
-                    onOverwrite = {
-                        confirmStep = null
-                        runRename(items)
+                        val toRun = items.filter { it.documentFile.uri !in dupUris || it.documentFile.uri in overwrite }
+                        if (toRun.isNotEmpty()) runRename(toRun)
                     }
                 )
             } else {
@@ -882,30 +975,42 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
         }
     }
 
-    fun afterRenamePreview(items: List<RenameItem>) {
+    fun afterRenamePreview(items: List<RenameItem>, prep: Deferred<Set<Uri>>) {
         if (items.size > BIG_BATCH_THRESHOLD) {
             confirmStep = ConfirmStep.BigBatch(items.size) {
                 confirmStep = null
-                continueAfterRenameDuplicateCheck(items)
+                continueAfterRenameDuplicateCheck(items, prep)
             }
         } else {
-            continueAfterRenameDuplicateCheck(items)
+            continueAfterRenameDuplicateCheck(items, prep)
         }
     }
 
-    // ---- מסך סיכום (Preview) לפני תחילת התהליך - נבדק ראשון, לפני כל דיאלוג
-    // אחר, כדי לתת תמונה גרפית מלאה לפני שמתחילים לשאול שאלות ספציפיות ----
+    // ---- מסך סיכום (Preview) לפני תחילת התהליך ----
+    // הדיאלוג מוצג מיידית בלחיצה. בדיקת הכפילויות רצה במקביל ברקע, והתוצאה
+    // מתעדכנת בדיאלוג כשהיא מוכנה (ונשמרת לשימוש בהמשך התהליך - בלי לחשב פעמיים).
     fun startRenameConfirmFlow(items: List<RenameItem>) {
+        if (isOperationRunning || isPreparing) return
         val uri = renameFolderUri
-        scope.launch {
-            val dupCount = if (uri != null) {
-                withContext(Dispatchers.IO) { findRenameDuplicateTargets(context, uri, items).size }
-            } else 0
-            val stats = PreviewStats(totalFiles = items.size, newFoldersCount = 0, duplicatesCount = dupCount)
-            confirmStep = ConfirmStep.Preview(stats) {
-                confirmStep = null
-                afterRenamePreview(items)
+        val prep: Deferred<Set<Uri>> = scope.async(Dispatchers.IO) {
+            try {
+                if (uri != null) findRenameDuplicateTargets(context, uri, items) else emptySet()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptySet()
             }
+        }
+        fun previewWith(dupCount: Int?): ConfirmStep.Preview =
+            ConfirmStep.Preview(PreviewStats(totalFiles = items.size, newFoldersCount = 0, duplicatesCount = dupCount)) {
+                confirmStep = null
+                afterRenamePreview(items, prep)
+            }
+        val first = previewWith(null)
+        confirmStep = first
+        scope.launch {
+            val count = try { prep.await().size } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+            if (count != null && confirmStep === first) confirmStep = previewWith(count)
         }
     }
 
@@ -925,6 +1030,10 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                 wl?.acquire(10 * 60 * 1000L)
 
                 sortProgress = 0 to items.size
+                // שומרים את המיון לפני שמתחילים - אם האפליקציה תיסגר באמצע, אפשר יהיה להמשיך.
+                withContext(Dispatchers.IO) {
+                    AppPrefs.savePendingSort(context, root.toString(), folder.toString(), items.map { it.documentFile.uri.toString() })
+                }
                 val notifyStep = maxOf(1, items.size / 20)
                 val result = withContext(Dispatchers.IO) {
                     performSort(context, root, items) { done, total ->
@@ -935,6 +1044,8 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                         }
                     }
                 }
+                // הגענו לסיום תקין (לא נקטע) - אין יותר מה להמשיך.
+                AppPrefs.clearPendingSort(context)
                 cancelProgressNotification(context)
                 sortFailures = result.failures
                 sortStatusOk = result.failures.isEmpty()
@@ -1009,30 +1120,25 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
         }
     }
 
-    fun continueAfterSpaceCheck(items: List<SortItem>, root: Uri, folder: Uri) {
-        scope.launch {
-            val dupUris = withContext(Dispatchers.IO) { findDuplicateTargets(context, root, items) }
-            if (dupUris.isNotEmpty()) {
-                confirmStep = ConfirmStep.Duplicates(
-                    count = dupUris.size,
-                    onSkip = {
-                        confirmStep = null
-                        runSort(items.filter { it.documentFile.uri !in dupUris }, root, folder)
-                    },
-                    onOverwrite = {
-                        confirmStep = null
-                        runSort(items, root, folder)
-                    }
-                )
-            } else {
-                runSort(items, root, folder)
-            }
+    fun continueAfterSpaceCheck(items: List<SortItem>, root: Uri, folder: Uri, dupUris: Set<Uri>) {
+        if (dupUris.isNotEmpty()) {
+            confirmStep = ConfirmStep.Duplicates(
+                entries = items.filter { it.documentFile.uri in dupUris }.map { DupEntry(it.documentFile.uri, it.fileName) },
+                onConfirm = { overwrite ->
+                    confirmStep = null
+                    val toRun = items.filter { it.documentFile.uri !in dupUris || it.documentFile.uri in overwrite }
+                    if (toRun.isNotEmpty()) runSort(toRun, root, folder)
+                }
+            )
+        } else {
+            runSort(items, root, folder)
         }
     }
 
-    fun continueAfterBigBatch(items: List<SortItem>, root: Uri, folder: Uri) {
+    fun continueAfterBigBatch(items: List<SortItem>, root: Uri, folder: Uri, prep: Deferred<SortPrep>) {
         scope.launch {
-            val totalBytes = withContext(Dispatchers.IO) { items.sumOf { runCatching { it.documentFile.length() }.getOrDefault(0L) } }
+            val p = awaitPrep(prep) ?: SortPrep(emptySet(), 0L)
+            val totalBytes = p.totalBytes
             val stat = try { StatFs(Environment.getExternalStorageDirectory().path) } catch (e: Exception) { null }
             val availableBytes = stat?.availableBytes ?: Long.MAX_VALUE
             if (totalBytes > availableBytes) {
@@ -1041,35 +1147,49 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                     availMb = availableBytes / (1024 * 1024),
                     proceed = {
                         confirmStep = null
-                        continueAfterSpaceCheck(items, root, folder)
+                        continueAfterSpaceCheck(items, root, folder, p.dups)
                     }
                 )
             } else {
-                continueAfterSpaceCheck(items, root, folder)
+                continueAfterSpaceCheck(items, root, folder, p.dups)
             }
         }
     }
 
-    fun afterSortPreview(items: List<SortItem>, root: Uri, folder: Uri) {
+    fun afterSortPreview(items: List<SortItem>, root: Uri, folder: Uri, prep: Deferred<SortPrep>) {
         if (items.size > BIG_BATCH_THRESHOLD) {
             confirmStep = ConfirmStep.BigBatch(items.size) {
                 confirmStep = null
-                continueAfterBigBatch(items, root, folder)
+                continueAfterBigBatch(items, root, folder, prep)
             }
         } else {
-            continueAfterBigBatch(items, root, folder)
+            continueAfterBigBatch(items, root, folder, prep)
         }
     }
 
+    // הדיאלוג הראשון מוצג מיידית; כפילויות וגודל כולל מחושבים ברקע במקביל.
     fun startSortConfirmFlow(items: List<SortItem>, root: Uri, folder: Uri) {
-        scope.launch {
-            val dupCount = withContext(Dispatchers.IO) { findDuplicateTargets(context, root, items).size }
-            val newFolders = items.filter { it.willCreateFolder }.map { "${it.letter}/${it.artist}" }.distinct().size
-            val stats = PreviewStats(totalFiles = items.size, newFoldersCount = newFolders, duplicatesCount = dupCount)
-            confirmStep = ConfirmStep.Preview(stats) {
-                confirmStep = null
-                afterSortPreview(items, root, folder)
+        if (isOperationRunning || isPreparing) return
+        val newFolders = items.filter { it.willCreateFolder }.map { "${it.letter}/${it.artist}" }.distinct().size
+        val prep: Deferred<SortPrep> = scope.async(Dispatchers.IO) {
+            try {
+                SortPrep(findDuplicateTargets(context, root, items), sumFileSizes(items))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                SortPrep(emptySet(), 0L)
             }
+        }
+        fun previewWith(dupCount: Int?): ConfirmStep.Preview =
+            ConfirmStep.Preview(PreviewStats(totalFiles = items.size, newFoldersCount = newFolders, duplicatesCount = dupCount)) {
+                confirmStep = null
+                afterSortPreview(items, root, folder, prep)
+            }
+        val first = previewWith(null)
+        confirmStep = first
+        scope.launch {
+            val count = try { prep.await().dups.size } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+            if (count != null && confirmStep === first) confirmStep = previewWith(count)
         }
     }
 
@@ -1499,12 +1619,10 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                 confirmButton = { TextButton(onClick = step.proceed) { Text("המשך") } },
                 dismissButton = { TextButton(onClick = { confirmStep = null }) { Text("ביטול") } }
             )
-            is ConfirmStep.Duplicates -> AlertDialog(
-                onDismissRequest = { confirmStep = null },
-                title = { Text("נמצאו קבצים כפולים") },
-                text = { Text("${step.count} קבצים כבר קיימים ביעד. מה לעשות?") },
-                confirmButton = { TextButton(onClick = step.onOverwrite) { Text("דרוס קיימים") } },
-                dismissButton = { TextButton(onClick = step.onSkip) { Text("דלג עליהם") } }
+            is ConfirmStep.Duplicates -> DuplicatesDialog(
+                entries = step.entries,
+                onDismiss = { confirmStep = null },
+                onConfirm = step.onConfirm
             )
         }
     }
@@ -1547,9 +1665,43 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
         )
     }
 
+    // ---------- הצעה להמשיך מיון שהופסק ----------
+    val resume = pendingResume
+    if (resume != null) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("מיון שלא הסתיים") },
+            text = {
+                Text(
+                    "מיון של ${resume.total} קבצים (${SimpleDateFormat("dd/MM/yyyy HH:mm", Locale("he")).format(Date(resume.time))}) " +
+                        "הופסק באמצע. להמשיך עם הקבצים שנותרו?"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingResume = null
+                    sortRootUri = Uri.parse(resume.rootUri)
+                    sortFolderUri = Uri.parse(resume.folderUri)
+                    hasSortRoot = true
+                    hasSortFolder = true
+                    sortItems = emptyList()
+                    sortStatusText = ""
+                    resumeUris = resume.uris
+                    mode = AppMode.SORT
+                }) { Text("המשך", color = Primary, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    AppPrefs.clearPendingSort(context)
+                    pendingResume = null
+                }) { Text("התעלם") }
+            }
+        )
+    }
+
     // ---------- דיאלוג "פעולה מתבצעת" - חוסם את כל המסך כל עוד שינוי שמות
     // או מיון רצים בפועל, כדי שלא ניתן יהיה להתחיל פעולה נוספת במקביל ----
-    if (isOperationRunning) {
+    if (isOperationRunning || isPreparing) {
         OperationProgressDialog(title = operationTitle, progress = operationProgress)
     }
 }
@@ -1593,13 +1745,28 @@ fun PreviewDashboardDialog(stats: PreviewStats, onDismiss: () -> Unit, onProceed
                     )
                 }
                 Spacer(modifier = Modifier.height(10.dp))
-                PreviewStatRow(
-                    icon = if (stats.duplicatesCount > 0) Icons.Filled.WarningAmber else Icons.Filled.CheckCircle,
-                    label = if (stats.duplicatesCount > 0) "כפילויות זוהו בדרך" else "לא זוהו כפילויות",
-                    value = if (stats.duplicatesCount > 0) "${stats.duplicatesCount}" else "✓",
-                    tint = if (stats.duplicatesCount > 0) colors.warnText else SuccessColor,
-                    warn = stats.duplicatesCount > 0
-                )
+                val dupCount = stats.duplicatesCount
+                if (dupCount == null) {
+                    // הבדיקה רצה ברקע - הדיאלוג כבר מוצג והמשתמש יכול להמשיך
+                    Surface(shape = RoundedCornerShape(14.dp), color = colors.newChip, modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(color = Primary, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text("בודק כפילויות...", fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        }
+                    }
+                } else {
+                    PreviewStatRow(
+                        icon = if (dupCount > 0) Icons.Filled.WarningAmber else Icons.Filled.CheckCircle,
+                        label = if (dupCount > 0) "כפילויות זוהו בדרך" else "לא זוהו כפילויות",
+                        value = if (dupCount > 0) "$dupCount" else "✓",
+                        tint = if (dupCount > 0) colors.warnText else SuccessColor,
+                        warn = dupCount > 0
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(22.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -1628,6 +1795,88 @@ private fun PreviewStatRow(icon: ImageVector, label: String, value: String, tint
             Spacer(modifier = Modifier.width(10.dp))
             Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
             Text(value, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = tint)
+        }
+    }
+}
+
+// דיאלוג כפילויות: בחירה לכל קובץ כפול בנפרד - מסומן = לדרוס את הקיים ביעד,
+// לא מסומן = לדלג עליו. ברירת המחדל בטוחה (הכל מדולג), ויש כפתורים לבחירה גורפת.
+@Composable
+fun DuplicatesDialog(entries: List<DupEntry>, onDismiss: () -> Unit, onConfirm: (Set<Uri>) -> Unit) {
+    val colors = LocalAppColors.current
+    val overwrite = remember(entries) { mutableStateListOf<Boolean>().apply { addAll(entries.map { false }) } }
+    val overwriteCount = overwrite.count { it }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(shape = RoundedCornerShape(24.dp), color = colors.cardBg, shadowElevation = 8.dp) {
+            Column(modifier = Modifier.padding(22.dp).fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier.size(44.dp).clip(CircleShape).background(colors.warnChip),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Filled.WarningAmber, contentDescription = null, tint = colors.warnText, modifier = Modifier.size(22.dp))
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text("נמצאו קבצים כפולים", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("${entries.size} קבצים כבר קיימים ביעד", fontSize = 12.sp, color = colors.mutedText)
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                Text("סמן את הקבצים שברצונך לדרוס. קבצים שלא יסומנו ידולגו.", fontSize = 12.sp, color = colors.mutedText)
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { for (i in overwrite.indices) overwrite[i] = true }) {
+                        Text("דרוס הכל", fontSize = 12.sp, color = Primary, fontWeight = FontWeight.Bold)
+                    }
+                    TextButton(onClick = { for (i in overwrite.indices) overwrite[i] = false }) {
+                        Text("דלג על הכל", fontSize = 12.sp, color = colors.mutedText, fontWeight = FontWeight.Bold)
+                    }
+                }
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 300.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    itemsIndexed(entries) { index, entry ->
+                        Surface(
+                            onClick = { overwrite[index] = !overwrite[index] },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (overwrite[index]) colors.warnChip else colors.newChip,
+                            border = BorderStroke(1.dp, Primary.copy(alpha = if (colors.isDark) 0.5f else 0.3f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp).fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(checked = overwrite[index], onCheckedChange = { overwrite[index] = it }, modifier = Modifier.size(28.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(entry.name, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        if (overwrite[index]) "ידרוס את הקיים" else "ידולג",
+                                        fontSize = 10.sp,
+                                        color = if (overwrite[index]) colors.warnText else colors.mutedText,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) { Text("ביטול", color = colors.mutedText) }
+                    Spacer(modifier = Modifier.width(4.dp))
+                    TextButton(onClick = {
+                        onConfirm(entries.filterIndexed { i, _ -> overwrite[i] }.map { it.uri }.toSet())
+                    }) {
+                        Text(
+                            if (overwriteCount == 0) "המשך (דלג על כולם)" else "המשך (דריסה: $overwriteCount)",
+                            color = Primary, fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -2724,6 +2973,7 @@ fun HistoryRow(
 
     Surface(
         shape = RoundedCornerShape(14.dp), color = colors.cardBg, shadowElevation = 1.dp,
+        border = BorderStroke(1.5.dp, Primary.copy(alpha = if (colors.isDark) 0.65f else 0.45f)),
         modifier = Modifier.fillMaxWidth().animateContentSize()
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
@@ -2802,7 +3052,8 @@ fun HistoryRow(
                             Surface(
                                 onClick = { if (!d.restored) checkedStates[index].value = !checkedStates[index].value },
                                 shape = RoundedCornerShape(10.dp),
-                                color = if (checkedStates[index].value) colors.newChip else colors.bg
+                                color = if (checkedStates[index].value) colors.newChip else colors.bg,
+                                border = BorderStroke(1.dp, Primary.copy(alpha = if (colors.isDark) 0.5f else 0.3f))
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
@@ -2815,7 +3066,7 @@ fun HistoryRow(
                                         modifier = Modifier.size(28.dp)
                                     )
                                     Spacer(modifier = Modifier.width(2.dp))
-                                    HistoryDetailLine(d, colors, modifier = Modifier.weight(1f))
+                                    HistoryDetailLine(d, colors, modifier = Modifier.weight(1f), framed = false)
                                 }
                             }
                         }
@@ -2868,13 +3119,20 @@ fun HistoryRow(
 @Composable
 private fun HistoryDetailLine(
     d: HistoryDetail, colors: AppColors, modifier: Modifier = Modifier,
-    onOpenFolder: (() -> Unit)? = null
+    onOpenFolder: (() -> Unit)? = null,
+    framed: Boolean = true
 ) {
     // שתי שורות מוערמות (ולא שני צ'יפים זה לצד זה שחותכים את השם): למעלה "מה
     // היה", למטה "מה נהיה" - כל אחת עם תווית מפורשת. שמות מלאים בלי חיתוך.
     // פרט שכבר שוחזר מוצג עמום עם תגית "שוחזר"; כפתור תיקייה פותח אותה בקבצים.
     val isMove = d.kind == "move"
-    Row(modifier = modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    val frameModifier = if (framed) {
+        Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .border(1.dp, Primary.copy(alpha = if (colors.isDark) 0.5f else 0.3f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+    } else Modifier
+    Row(modifier = modifier.fillMaxWidth().then(frameModifier), verticalAlignment = Alignment.CenterVertically) {
         Column(
             modifier = Modifier.weight(1f).graphicsLayer { alpha = if (d.restored) 0.5f else 1f },
             verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -3028,6 +3286,49 @@ fun scanRenameFolder(
     return result
 }
 
+// ---- רשימת ילדים מהירה ----
+// DocumentFile.listFiles() מחזיר רק מזהים, וכל קריאה ל-.name אחר כך היא שאילתת SAF
+// נפרדת לכל קובץ - באלפי קבצים זה לוקח שניות. כאן שליפה אחת (cursor) שמחזירה
+// מזהה + שם + סוג לכל הילדים בבת אחת.
+private data class ChildInfo(val name: String, val docId: String, val isDir: Boolean)
+
+private fun fastListChildren(context: Context, dir: DocumentFile): List<ChildInfo> {
+    try {
+        val dirUri = dir.uri
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(dirUri, DocumentsContract.getDocumentId(dirUri))
+        val cursor = context.contentResolver.query(
+            childrenUri,
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+            ),
+            null, null, null
+        )
+        if (cursor != null) {
+            val out = ArrayList<ChildInfo>()
+            cursor.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getString(0) ?: continue
+                    val name = c.getString(1) ?: continue
+                    out.add(ChildInfo(name, id, c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR))
+                }
+            }
+            return out
+        }
+    } catch (e: Exception) {
+        // ממשיכים לנתיב הגיבוי האיטי יותר
+    }
+    return try {
+        dir.listFiles().mapNotNull { f ->
+            val n = f.name ?: return@mapNotNull null
+            ChildInfo(n, DocumentsContract.getDocumentId(f.uri), f.isDirectory)
+        }
+    } catch (e: Exception) {
+        emptyList()
+    }
+}
+
 // בודק כפילויות לפני שינוי שמות בפועל: (א) שני פריטים נבחרים שמתכנסים לאותו שם
 // חדש בדיוק, (ב) שם היעד כבר קיים בתיקייה כקובץ "זר" שלא שייך לאף פריט אחר
 // בבאטץ'. חילוף הדדי בין שני פריטים נבחרים (כמו "A - B" ⇄ "B - A") לא נחשב
@@ -3040,7 +3341,7 @@ fun findRenameDuplicateTargets(context: Context, folderUri: Uri, items: List<Ren
     byNewName.values.filter { it.size > 1 }.forEach { group -> dup.addAll(group.map { it.documentFile.uri }) }
 
     val batchOldNames = items.map { it.oldName }.toSet()
-    val existingNames = tree.listFiles().mapNotNull { it.name }.toSet()
+    val existingNames = fastListChildren(context, tree).map { it.name }.toSet()
     items.forEach { item ->
         if (item.newName in existingNames && item.newName !in batchOldNames) {
             dup.add(item.documentFile.uri)
@@ -3277,6 +3578,16 @@ private fun guessAudioMime(name: String): String {
     }
 }
 
+// סכום גדלי הקבצים - כל length() היא שאילתת SAF נפרדת, לכן רצות במקביל (עד 8 בו-זמנית).
+private suspend fun sumFileSizes(items: List<SortItem>): Long = coroutineScope {
+    val semaphore = Semaphore(8)
+    items.map { item ->
+        async(Dispatchers.IO) {
+            semaphore.withPermit { runCatching { item.documentFile.length() }.getOrDefault(0L) }
+        }
+    }.awaitAll().sum()
+}
+
 fun findDuplicateTargets(context: Context, rootUri: Uri, items: List<SortItem>): Set<Uri> {
     val rootTree = DocumentFile.fromTreeUri(context, rootUri) ?: return emptySet()
     val dup = mutableSetOf<Uri>()
@@ -3291,13 +3602,37 @@ fun findDuplicateTargets(context: Context, rootUri: Uri, items: List<SortItem>):
     }
     seenTargetKeys.values.filter { it.size > 1 }.forEach { uris -> dup.addAll(uris) }
 
+    // בדיקת קיום ביעד - כל תיקייה (אות / אמן / סינגלים) נשלפת פעם אחת בלבד לכל
+    // הבאטץ' ונשמרת, במקום שליפה מחדש (איטית) לכל קובץ בנפרד.
+    val childMapCache = HashMap<String, Map<String, ChildInfo>>()
+    fun nameKey(name: String) = normalizeName(name).lowercase()
+    fun childMap(dir: DocumentFile): Map<String, ChildInfo> = childMapCache.getOrPut(dir.uri.toString()) {
+        val m = HashMap<String, ChildInfo>()
+        fastListChildren(context, dir).forEach { m.putIfAbsent(nameKey(it.name), it) }
+        m
+    }
+    fun childDir(dir: DocumentFile?, name: String): DocumentFile? {
+        if (dir == null) return null
+        val info = childMap(dir)[nameKey(name)] ?: return null
+        return DocumentFile.fromTreeUri(context, DocumentsContract.buildDocumentUriUsingTree(dir.uri, info.docId))
+    }
+    val dirCache = HashMap<String, DocumentFile?>()
+    fun cachedDir(key: String, compute: () -> DocumentFile?): DocumentFile? {
+        if (dirCache.containsKey(key)) return dirCache[key]
+        val v = compute()
+        dirCache[key] = v
+        return v
+    }
+
     items.forEach { item ->
         if (!item.willCreateFolder) {
-            val letterDir = rootTree.findChildByName(item.letter)
-            val artistDir = letterDir?.findChildByName(item.artist)
-            val targetDir = if (item.placeDirectlyInArtistFolder) artistDir else artistDir?.findChildByName(SINGLES_WORD)
-            val existing = targetDir?.findChildByName(item.fileName)
-            if (existing != null) dup.add(item.documentFile.uri)
+            val letterDir = cachedDir("L/${item.letter}") { childDir(rootTree, item.letter) }
+            val artistDir = cachedDir("A/${item.letter}/${item.artist}") { childDir(letterDir, item.artist) }
+            val targetDir = if (item.placeDirectlyInArtistFolder) artistDir
+            else cachedDir("S/${item.letter}/${item.artist}") { childDir(artistDir, SINGLES_WORD) }
+            if (targetDir != null && childMap(targetDir)[nameKey(item.fileName)] != null) {
+                dup.add(item.documentFile.uri)
+            }
         }
     }
     return dup
@@ -3312,15 +3647,24 @@ fun performSort(context: Context, rootUri: Uri, items: List<SortItem>, onProgres
     val records = mutableListOf<MoveRecord>()
     val total = items.size
 
+    // תיקיית היעד נשמרת לפי (אות / אמן / מיקום) - אותו אמן עם כמה שירים לא מחפש
+    // ולא יוצר את אותן תיקיות מחדש בכל קובץ.
+    val targetDirCache = HashMap<String, DocumentFile>()
+
     items.forEachIndexed { index, item ->
         onProgress(index + 1, total)
         try {
-            val letterDir = rootTree.findChildByName(item.letter) ?: rootTree.createDirectory(item.letter)
-            val artistDir = letterDir?.findChildByName(item.artist) ?: letterDir?.createDirectory(item.artist)
-            val targetDir = if (item.placeDirectlyInArtistFolder) {
-                artistDir
-            } else {
-                artistDir?.findChildByName(SINGLES_WORD) ?: artistDir?.createDirectory(SINGLES_WORD)
+            val targetKey = "${item.letter}/${item.artist}/${item.placeDirectlyInArtistFolder}"
+            val targetDir = targetDirCache[targetKey] ?: run {
+                val letterDir = rootTree.findChildByName(item.letter) ?: rootTree.createDirectory(item.letter)
+                val artistDir = letterDir?.findChildByName(item.artist) ?: letterDir?.createDirectory(item.artist)
+                val resolved = if (item.placeDirectlyInArtistFolder) {
+                    artistDir
+                } else {
+                    artistDir?.findChildByName(SINGLES_WORD) ?: artistDir?.createDirectory(SINGLES_WORD)
+                }
+                if (resolved != null) targetDirCache[targetKey] = resolved
+                resolved
             }
 
             if (targetDir == null) {
