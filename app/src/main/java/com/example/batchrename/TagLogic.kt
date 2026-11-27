@@ -24,6 +24,7 @@ import java.util.concurrent.atomic.AtomicInteger
 //   כותרת = שם השיר (החלק שאחרי " - " בשם הקובץ)
 //   אמן + אמן האלבום = שם האמן (החלק שלפני " - ")
 //   אלבום = "<אמן> סינגלים"  <- זה בדיוק מה שמסך המיון מחפש בתגיות.
+//   שנה = השנה הנוכחית
 // הכתיבה עצמה נעשית ב-Id3TagEditor (Java), שמשנה רק ארבעה פריימים ומשאיר
 // את כל שאר התגית (תמונת עטיפה וכו') ואת האודיו בדיוק כפי שהם.
 
@@ -45,6 +46,9 @@ data class TagRunResult(val successCount: Int, val failures: List<FailureDetail>
 data class TagScanResult(val items: List<TagItem>, val alreadyTagged: Int)
 
 fun tagAlbumFor(artist: String): String = "$artist $SINGLES_WORD"
+
+// השנה הנוכחית (לועזית, 4 ספרות) - נכתבת לשדה השנה בכל קובץ שמתויג.
+fun tagYearNow(): String = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR).toString()
 
 // ---------- זיהוי "אולי כמה אמנים" ----------
 // מפרידים מפורשים בשם האמן: פסיק, &, +, /, ;, או מילים כמו feat / ft / and / x / vs
@@ -164,7 +168,9 @@ private fun isAlreadyTagged(context: Context, doc: DocumentFile, artist: String,
             val ids = Id3TagEditor.idsFor(info.major)
             fun text(i: Int): String? = Id3TagEditor.decodeText(Id3TagEditor.find(info.frames, ids[i]))?.let { normalizeName(it) }
             val a = normalizeName(artist)
-            text(0) == normalizeName(title) && text(1) == a && text(2) == tagAlbumFor(a) && text(3) == a
+            // שנה: מספיק שיש ערך כלשהו (כדי שקבצים שתויגו בשנה קודמת לא יוצגו שוב כל שנה)
+            val hasYear = !Id3TagEditor.decodeText(Id3TagEditor.find(info.frames, ids[4])).isNullOrBlank()
+            hasYear && text(0) == normalizeName(title) && text(1) == a && text(2) == tagAlbumFor(a) && text(3) == a
         } ?: false
     } catch (e: Exception) {
         false
@@ -206,6 +212,7 @@ fun performTag(context: Context, items: List<TagItem>, onProgress: (Int, Int) ->
             return@forEachIndexed
         }
         val album = tagAlbumFor(artist)
+        val year = tagYearNow()
         var oldSerialized = ""
         val error = rewriteMp3(context, item.documentFile) { info ->
             val major = if (info.hadTag) info.major else 3
@@ -218,13 +225,14 @@ fun performTag(context: Context, items: List<TagItem>, onProgress: (Int, Int) ->
                     Id3TagEditor.textFrame(ids[0], title),
                     Id3TagEditor.textFrame(ids[1], artist),
                     Id3TagEditor.textFrame(ids[2], album),
-                    Id3TagEditor.textFrame(ids[3], artist)
+                    Id3TagEditor.textFrame(ids[3], artist),
+                    Id3TagEditor.latin1Frame(ids[4], year)
                 )
             )
         }
         if (error == null) {
             success++
-            records.add(TagRecord(item.fileName, oldSerialized, "כותרת: $title · אמן: $artist · אלבום: $album"))
+            records.add(TagRecord(item.fileName, oldSerialized, "כותרת: $title · אמן: $artist · אלבום: $album · שנה: $year"))
         } else {
             failures.add(FailureDetail(item.fileName, error))
         }
@@ -232,7 +240,7 @@ fun performTag(context: Context, items: List<TagItem>, onProgress: (Int, Int) ->
     return TagRunResult(success, failures, records)
 }
 
-// מחזיר את התגיות הקודמות של הקובץ (ארבעת הפריימים שהוחלפו). אם לא היו - הם פשוט מוסרים,
+// מחזיר את התגיות הקודמות של הקובץ (חמשת הפריימים שהוחלפו, כולל השנה). אם לא היו - הם פשוט מוסרים,
 // ואם לא נשאר בתגית כלום - התגית כולה מוסרת (כמו שהקובץ היה לפני התיוג).
 fun undoTag(context: Context, folderUri: Uri, fileName: String, oldFrames: String): Boolean {
     return try {
