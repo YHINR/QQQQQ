@@ -1010,8 +1010,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                 cancelProgressNotification(context)
                 renameFailures = result.failures
                 renameStatusOk = result.failures.isEmpty()
-                renameStatusText = "הושלם: ${result.successCount} הצליחו" + (if (result.failures.isNotEmpty()) ", ${result.failures.size} נכשלו" else "") +
-                    (if (result.successCount > 0) " · השלב הבא: מיון סינגלים" else "")
+                renameStatusText = "הושלם: ${result.successCount} הצליחו" + if (result.failures.isNotEmpty()) ", ${result.failures.size} נכשלו" else ""
 
                 if (result.successCount > 0) {
                     renameDone = true
@@ -1337,8 +1336,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                 cancelProgressNotification(context)
                 tagFailures = result.failures
                 tagStatusOk = result.failures.isEmpty()
-                tagStatusText = "הושלם: ${result.successCount} תויגו" + (if (result.failures.isNotEmpty()) ", ${result.failures.size} נכשלו" else "") +
-                    (if (result.successCount > 0) " · השלב הבא: שינוי שמות" else "")
+                tagStatusText = "הושלם: ${result.successCount} תויגו" + if (result.failures.isNotEmpty()) ", ${result.failures.size} נכשלו" else ""
 
                 if (result.successCount > 0) {
                     tagDone = true
@@ -1617,7 +1615,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                                 ActionTile(
                                     icon = Icons.Filled.LocalOffer,
                                     title = "תיוג MP3",
-                                    subtitle = "כתיבת תגיות לפי שם הקובץ",
+                                    subtitle = "אמן, שיר, אלבום ושנה",
                                     gradient = Brush.linearGradient(listOf(PrimaryDark, Accent)),
                                     modifier = Modifier.weight(1f)
                                 ) { mode = AppMode.TAG }
@@ -1646,7 +1644,6 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
 
                 // ---------- מצב שינוי שמות ----------
                 AppMode.RENAME -> {
-                    StepHeader(2, "הופך את סדר השם מ\"אמן - שיר\" ל\"שיר - אמן\". בסיום לוחצים \"המשך למיון סינגלים\".", tagDone, renameDone)
                     if (!hasRenameFolder) {
                         EmptyFolderPrompt(
                             icon = Icons.Filled.FolderOpen,
@@ -1688,7 +1685,6 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                                     Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = SuccessColor, modifier = Modifier.size(52.dp))
                                     Spacer(modifier = Modifier.height(10.dp))
                                     Text("שינוי השמות הושלם", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                    Text("השלב הבא: לחץ \"המשך למיון סינגלים\" למטה", fontSize = 12.sp, color = colors.mutedText)
                                     Spacer(modifier = Modifier.height(6.dp))
                                     TextButton(onClick = { renameFolderUri?.let { refreshRename(it) } }) {
                                         Text("סרוק את התיקייה שוב", color = Primary, fontSize = 12.sp)
@@ -1709,7 +1705,6 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
 
                 // ---------- מצב מיון סינגלים ----------
                 AppMode.SORT -> {
-                    StepHeader(3, "ממיין לתיקיות (אות / אמן / סינגלים) לפי האלבום \"אמן $SINGLES_WORD\" שנכתב בשלב התיוג.", tagDone, renameDone)
                     if (!hasSortRoot || !hasSortFolder) {
                         if (!hasSortRoot) {
                             EmptyFolderPrompt(
@@ -1769,7 +1764,6 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
 
                 // ---------- מצב תיוג MP3 ----------
                 AppMode.TAG -> {
-                    StepHeader(1, "כותב תגיות (כותרת, אמן, אלבום \"אמן $SINGLES_WORD\", שנה) לפי שם הקובץ \"אמן - שיר\". בסיום לוחצים \"המשך לשינוי שמות\".", tagDone, renameDone)
                     if (!hasTagFolder) {
                         EmptyFolderPrompt(
                             icon = Icons.Filled.LocalOffer,
@@ -1781,7 +1775,8 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                     } else if (isScanningTag) {
                         SkeletonScanningList("סורק קבצים ובודק תגיות... (${tagProgress.first}/${tagProgress.second})")
                     } else {
-                        if (tagStatusText.isNotEmpty()) StatusBanner(tagStatusText, tagStatusOk)
+                        val tagFinishedClean = tagItems.isEmpty() && tagDone && tagFailures.isEmpty()
+                        if (tagStatusText.isNotEmpty() && !tagFinishedClean) StatusBanner(tagStatusText, tagStatusOk)
                         if (tagFailures.isNotEmpty()) FailuresPanel(tagFailures)
 
                         if (tagItems.isNotEmpty()) {
@@ -1802,6 +1797,15 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
 
                         when {
                             filteredTag.isEmpty() && tagItems.isNotEmpty() -> EmptyState(Icons.Filled.SearchOff, "אין תוצאות לחיפוש")
+                            tagItems.isEmpty() && tagDone -> Column(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = SuccessColor, modifier = Modifier.size(52.dp))
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text(tagStatusText.ifBlank { "התיוג הושלם" }, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            }
                             tagItems.isEmpty() -> EmptyState(
                                 if (tagAlreadyCount > 0) Icons.Filled.CheckCircle else Icons.Filled.SearchOff,
                                 if (tagAlreadyCount > 0) "כל הקבצים ($tagAlreadyCount) כבר מתויגים" else "לא נמצאו קבצי MP3 בתבנית \"אמן - שיר\""
@@ -2772,48 +2776,6 @@ fun NameRow(label: String, name: String, isNew: Boolean, maxLines: Int = 2, font
     }
 }
 
-// סרגל שלבים: 1 תיוג > 2 שינוי שמות > 3 מיון, עם סימון השלב הנוכחי ושלבים שהושלמו,
-// ושורת הסבר קצרה על מה שהשלב הנוכחי עושה ומה עושים בסיומו.
-@Composable
-fun StepHeader(current: Int, help: String, tagDone: Boolean, renameDone: Boolean) {
-    val colors = LocalAppColors.current
-    val labels = listOf("תיוג", "שינוי שמות", "מיון")
-    val done = listOf(tagDone, renameDone, false)
-    Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            labels.forEachIndexed { i, label ->
-                val isCurrent = i + 1 == current
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = if (isCurrent) Primary else colors.newChip,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            if (done[i] && !isCurrent) "✓" else "${i + 1}",
-                            fontSize = 12.sp, fontWeight = FontWeight.ExtraBold,
-                            color = if (isCurrent) Color.White else if (done[i]) SuccessColor else Primary
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            label, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                            color = if (isCurrent) Color.White else colors.mutedText
-                        )
-                    }
-                }
-                if (i < labels.lastIndex) {
-                    Icon(Icons.Filled.ChevronLeft, contentDescription = null, tint = colors.mutedText, modifier = Modifier.size(18.dp))
-                }
-            }
-        }
-        Spacer(modifier = Modifier.height(6.dp))
-        Text("שלב $current מתוך 3: $help", fontSize = 11.sp, color = colors.mutedText)
-    }
-}
-
 // כרטיס תיוג: שם הקובץ, שדות אמן/שיר הניתנים לעריכה, האלבום שייכתב, ותג אזהרה
 // כשהשם נראה כמו כמה אמנים (עם כפתור "זה אמן אחד" ששומר אותו ברשימת המאושרים).
 @Composable
@@ -2824,46 +2786,75 @@ fun TagCard(
     onApproveArtist: () -> Unit
 ) {
     val colors = LocalAppColors.current
-    val artist = item.artist.value
+    var editing by remember(item) { mutableStateOf(false) }
+    val artist = normalizeName(item.artist.value)
+    val title = normalizeName(item.title.value)
     val reason = item.formatIssue ?: suspicionOf(artist)
     Surface(
         onClick = { item.checked.value = !item.checked.value; haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
         shape = RoundedCornerShape(16.dp), color = colors.cardBg, shadowElevation = 1.dp,
         modifier = Modifier.fillMaxWidth().animateContentSize()
     ) {
-        Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.Top) {
             Checkbox(
                 checked = item.checked.value, onCheckedChange = null,
                 colors = CheckboxDefaults.colors(checkedColor = Primary, uncheckedColor = colors.mutedText, checkmarkColor = Color.White)
             )
             Spacer(modifier = Modifier.width(4.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                NameRow("קובץ", item.fileName, false, maxLines = Int.MAX_VALUE, fontSize = 12.sp)
+            Column(modifier = Modifier.weight(1f).padding(top = 2.dp)) {
+                // שם הקובץ - ממנו נגזרים האמן והשיר
+                Text(item.fileName, fontSize = 11.sp, color = colors.mutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(modifier = Modifier.height(6.dp))
-                EditableNameRow("אמן", item.artist)
-                Spacer(modifier = Modifier.height(3.dp))
-                EditableNameRow("שיר", item.title)
-                Spacer(modifier = Modifier.height(3.dp))
-                NameRow("אלבום", tagAlbumFor(normalizeName(artist)), true, maxLines = Int.MAX_VALUE, fontSize = 12.sp)
-                Spacer(modifier = Modifier.height(3.dp))
-                NameRow("שנה", tagYearNow(), true, maxLines = 1, fontSize = 12.sp)
-                if (reason != null) {
+                if (editing) {
+                    EditableNameRow("אמן", item.artist)
                     Spacer(modifier = Modifier.height(4.dp))
-                    Surface(shape = RoundedCornerShape(6.dp), color = colors.warnChip) {
-                        Row(modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.WarningAmber, contentDescription = null, tint = colors.warnText, modifier = Modifier.size(12.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(reason, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = colors.warnText)
+                    EditableNameRow("שיר", item.title)
+                    Spacer(modifier = Modifier.height(6.dp))
+                } else {
+                    TagFieldLine("כותרת", title, item.current.title)
+                    TagFieldLine("אמן", artist, item.current.artist)
+                }
+                TagFieldLine("אלבום", tagAlbumFor(artist), item.current.album)
+                TagFieldLine("שנה", tagYearNow(), item.current.year)
+                if (reason != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(shape = RoundedCornerShape(6.dp), color = colors.warnChip) {
+                            Row(modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.WarningAmber, contentDescription = null, tint = colors.warnText, modifier = Modifier.size(12.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(reason, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = colors.warnText)
+                            }
                         }
-                    }
-                    if (item.formatIssue == null) {
-                        TextButton(onClick = onApproveArtist, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
-                            Icon(Icons.Filled.Person, contentDescription = null, tint = Primary, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("זה אמן אחד - אשר ושמור ברשימה", fontSize = 11.sp, color = Primary, fontWeight = FontWeight.Bold)
+                        if (item.formatIssue == null) {
+                            TextButton(onClick = onApproveArtist, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                                Text("זה אמן אחד", fontSize = 11.sp, color = Primary, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
+            }
+            IconButton(onClick = { editing = !editing }, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    if (editing) Icons.Filled.Check else Icons.Filled.Edit,
+                    contentDescription = if (editing) "סיום עריכה" else "ערוך",
+                    tint = if (editing) Primary else colors.mutedText, modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+// שורת שדה בכרטיס התיוג: תווית, הערך שייכתב, ומתחתיו (אם יש ושונה) מה שהיה קודם בקובץ.
+@Composable
+private fun TagFieldLine(label: String, newValue: String, oldValue: String?) {
+    val colors = LocalAppColors.current
+    Row(verticalAlignment = Alignment.Top, modifier = Modifier.padding(vertical = 1.dp)) {
+        Text(label, fontSize = 11.sp, color = colors.mutedText, modifier = Modifier.width(44.dp).padding(top = 1.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(newValue, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Primary)
+            if (oldValue != null && oldValue != newValue) {
+                Text("היה: $oldValue", fontSize = 10.sp, color = colors.mutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
