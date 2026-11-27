@@ -28,9 +28,19 @@ import java.util.concurrent.atomic.AtomicInteger
 // הכתיבה עצמה נעשית ב-Id3TagEditor (Java), שמשנה רק ארבעה פריימים ומשאיר
 // את כל שאר התגית (תמונת עטיפה וכו') ואת האודיו בדיוק כפי שהם.
 
+// התגיות שכבר קיימות בקובץ (null = אין) - כדי להציג בכרטיס מה בדיוק ישתנה.
+data class TagCurrent(
+    val title: String?,
+    val artist: String?,
+    val album: String?,
+    val albumArtist: String?,
+    val year: String?
+)
+
 data class TagItem(
     val documentFile: DocumentFile,
     val fileName: String,
+    val current: TagCurrent,
     val artist: MutableState<String>,
     val title: MutableState<String>,
     // null = שם הקובץ בתבנית "אמן - שיר" תקינה; אחרת הסבר מה לא ברור בשם
@@ -62,9 +72,9 @@ fun artistSuspicion(artist: String, knownArtists: Set<String>, approved: Set<Str
     val key = normalizeName(artist).lowercase()
     if (key.isEmpty()) return "שם האמן ריק"
     if (key in knownArtists || key in approved) return null
-    if (ARTIST_LIST_SEPARATORS.containsMatchIn(key)) return "נראה שיש כמה אמנים (מפריד בשם)"
+    if (ARTIST_LIST_SEPARATORS.containsMatchIn(key)) return "אולי כמה אמנים"
     val words = key.split(' ')
-    if (words.drop(1).any { it.startsWith("ו") }) return "נראה שיש כמה אמנים (מילה שמתחילה ב-ו׳)"
+    if (words.drop(1).any { it.startsWith("ו") }) return "אולי כמה אמנים"
     return null
 }
 
@@ -143,38 +153,46 @@ private fun buildTagItem(
     if (parts.size == 2) {
         artist = parts[0].trim()
         title = parts[1].trim()
-        issue = if (artist.isEmpty() || title.isEmpty()) "חסר שם אמן או שם שיר בשם הקובץ" else null
+        issue = if (artist.isEmpty() || title.isEmpty()) "חסר אמן או שיר בשם הקובץ" else null
     } else {
         // יותר ממקף אחד: אי אפשר לדעת מה האמן ומה השיר. ניחוש ראשוני (עד המקף הראשון), לא מסומן.
         artist = parts.first().trim()
         title = parts.drop(1).joinToString(" - ").trim()
-        issue = "יש יותר ממקף אחד בשם הקובץ - בדוק מה האמן ומה השיר"
+        issue = "יותר ממקף אחד - בדוק אמן ושיר"
     }
 
-    if (issue == null && isAlreadyTagged(context, doc, artist, title)) {
+    val current = readCurrentTags(context, doc)
+    if (issue == null && isAlreadyTagged(current, artist, title)) {
         alreadyCounter.incrementAndGet()
         return null
     }
 
     val flagged = issue != null || artistSuspicion(artist, knownArtists, approvedArtists) != null
-    return TagItem(doc, child.name, mutableStateOf(artist), mutableStateOf(title), issue, mutableStateOf(!flagged))
+    return TagItem(doc, child.name, current, mutableStateOf(artist), mutableStateOf(title), issue, mutableStateOf(!flagged))
 }
 
-private fun isAlreadyTagged(context: Context, doc: DocumentFile, artist: String, title: String): Boolean {
+private fun readCurrentTags(context: Context, doc: DocumentFile): TagCurrent {
+    val none = TagCurrent(null, null, null, null, null)
     return try {
         context.contentResolver.openInputStream(doc.uri)?.use { s ->
             val info = Id3TagEditor.read(s)
-            if (!info.hadTag) return@use false
+            if (!info.hadTag) return@use none
             val ids = Id3TagEditor.idsFor(info.major)
-            fun text(i: Int): String? = Id3TagEditor.decodeText(Id3TagEditor.find(info.frames, ids[i]))?.let { normalizeName(it) }
-            val a = normalizeName(artist)
-            // שנה: מספיק שיש ערך כלשהו (כדי שקבצים שתויגו בשנה קודמת לא יוצגו שוב כל שנה)
-            val hasYear = !Id3TagEditor.decodeText(Id3TagEditor.find(info.frames, ids[4])).isNullOrBlank()
-            hasYear && text(0) == normalizeName(title) && text(1) == a && text(2) == tagAlbumFor(a) && text(3) == a
-        } ?: false
+            fun text(i: Int): String? =
+                Id3TagEditor.decodeText(Id3TagEditor.find(info.frames, ids[i]))?.let { normalizeName(it) }?.takeIf { it.isNotEmpty() }
+            TagCurrent(text(0), text(1), text(2), text(3), text(4))
+        } ?: none
     } catch (e: Exception) {
-        false
+        none
     }
+}
+
+// כבר מתויג בדיוק כמו שהיינו כותבים. שנה: מספיק שיש ערך כלשהו (כדי שקבצים שתויגו
+// בשנה קודמת לא יוצגו שוב בכל שנה).
+private fun isAlreadyTagged(cur: TagCurrent, artist: String, title: String): Boolean {
+    val a = normalizeName(artist)
+    return cur.year != null && cur.title == normalizeName(title) && cur.artist == a &&
+        cur.album == tagAlbumFor(a) && cur.albumArtist == a
 }
 
 // ---------- כתיבה / ביטול ----------
