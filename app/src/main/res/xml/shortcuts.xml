@@ -26,4 +26,17 @@
             <extra android:name="mode" android:value="SORT" />
         </intent>
     </shortcut>
+    <shortcut
+        android:shortcutId="tag_mode"
+        android:enabled="true"
+        android:icon="@drawable/ic_launcher_foreground"
+        android:shortcutShortLabel="@string/shortcut_tag_short"
+        android:shortcutLongLabel="@string/shortcut_tag_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.example.batchrename"
+            android:targetClass="com.example.batchrename.MainActivity">
+            <extra android:name="mode" android:value="TAG" />
+        </intent>
+    </shortcut>
 </shortcuts>
