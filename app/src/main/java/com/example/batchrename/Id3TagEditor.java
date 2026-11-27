@@ -62,10 +62,11 @@ public final class Id3TagEditor {
         }
     }
 
-    /** מזהי הפריימים לפי הסדר: כותרת, אמן, אלבום, אמן האלבום. */
+    /** מזהי הפריימים לפי הסדר: כותרת, אמן, אלבום, אמן האלבום, שנה. */
     public static String[] idsFor(int major) {
-        if (major == 2) return new String[]{"TT2", "TP1", "TAL", "TP2"};
-        return new String[]{"TIT2", "TPE1", "TALB", "TPE2"};
+        if (major == 2) return new String[]{"TT2", "TP1", "TAL", "TP2", "TYE"};
+        if (major == 3) return new String[]{"TIT2", "TPE1", "TALB", "TPE2", "TYER"};
+        return new String[]{"TIT2", "TPE1", "TALB", "TPE2", "TDRC"};
     }
 
     // ---------------------------------------------------------------- קריאה
@@ -198,6 +199,15 @@ public final class Id3TagEditor {
         d[1] = (byte) 0xFF;
         d[2] = (byte) 0xFE;
         System.arraycopy(t, 0, d, 3, t.length);
+        return new Frame(id, 0, d);
+    }
+
+    /** פריים טקסט ב-ISO-8859-1 - לערכים ASCII בלבד (למשל שנה), הכי תואם לנגנים. */
+    public static Frame latin1Frame(String id, String text) {
+        byte[] t = text.getBytes(StandardCharsets.ISO_8859_1);
+        byte[] d = new byte[1 + t.length];
+        d[0] = 0;
+        System.arraycopy(t, 0, d, 1, t.length);
         return new Frame(id, 0, d);
     }
 
