@@ -155,12 +155,12 @@ private fun darkAppColors() = AppColors(BgDark, CardBgDark, MutedDark, OldChipDa
 val LocalAppColors = staticCompositionLocalOf { lightAppColors() }
 
 private val AUDIO_EXTENSIONS = setOf("mp3", "m4a", "aac", "wav", "flac", "ogg", "wma", "opus")
-private const val SINGLES_WORD = "סינגלים"
+internal const val SINGLES_WORD = "סינגלים"
 private const val APP_NAME = "החלף בקליק"
 private const val NOTIF_CHANNEL_ID = "batch_rename_channel"
 private const val BIG_BATCH_THRESHOLD = 20
 
-enum class AppMode { RENAME, SORT, SETTINGS, HISTORY }
+enum class AppMode { RENAME, SORT, TAG, SETTINGS, HISTORY }
 
 data class RenameItem(
     val documentFile: DocumentFile,
@@ -195,6 +195,7 @@ data class SortRunResult(val successCount: Int, val failures: List<FailureDetail
 sealed class UndoAction {
     data class Rename(val folderUri: Uri, val newName: String, val oldName: String) : UndoAction()
     data class Move(val record: MoveRecord) : UndoAction()
+    data class Tag(val folderUri: Uri, val fileName: String, val oldFrames: String) : UndoAction()
 }
 
 data class UndoBatch(
@@ -220,7 +221,8 @@ sealed class ConfirmStep {
 data class PreviewStats(
     val totalFiles: Int,
     val newFoldersCount: Int,
-    val duplicatesCount: Int? // null = הבדיקה עדיין רצה ברקע
+    val duplicatesCount: Int?, // null = הבדיקה עדיין רצה ברקע
+    val showDuplicates: Boolean = true // בתיוג אין מושג של כפילויות
 )
 
 // תוצאת בדיקות ההכנה למיון - כפילויות וגודל כולל. רצות ברקע מרגע הלחיצה,
@@ -239,6 +241,7 @@ data class HistoryDetail(
     val originalParentUri: String? = null, // move: התיקייה המקורית ממנה הועבר
     val originalName: String? = null,
     val fileName: String? = null,
+    val oldFrames: String? = null, // tag: ארבעת פריימי התגית הקודמים (לשחזור מדויק)
     val restored: Boolean = false // כבר שוחזר - לא ישוחזר פעמיים
 )
 
@@ -261,6 +264,7 @@ private const val KEY_THEME_MODE = "theme_mode"
 private const val KEY_HISTORY = "history_entries"
 private const val KEY_IGNORE_LIST = "ignore_list"
 private const val KEY_PENDING_SORT = "pending_sort"
+private const val KEY_APPROVED_ARTISTS = "approved_artists"
 private const val MAX_HISTORY_ENTRIES = 25
 
 object AppPrefs {
@@ -288,6 +292,23 @@ object AppPrefs {
         val arr = JSONArray()
         items.forEach { arr.put(it) }
         prefs(context).edit().putString(KEY_IGNORE_LIST, arr.toString()).apply()
+    }
+
+    // אמנים שהמשתמש אישר כ"אמן יחיד" (למשל "ארי וויס") - לא יסומנו יותר כחשודים בתיוג.
+    fun getApprovedArtists(context: Context): List<String> {
+        val raw = prefs(context).getString(KEY_APPROVED_ARTISTS, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i -> arr.optString(i, null)?.takeIf { it.isNotBlank() } }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    fun setApprovedArtists(context: Context, items: List<String>) {
+        val arr = JSONArray()
+        items.forEach { arr.put(it) }
+        prefs(context).edit().putString(KEY_APPROVED_ARTISTS, arr.toString()).apply()
     }
 
     fun getThemeMode(context: Context): String = prefs(context).getString(KEY_THEME_MODE, "system") ?: "system"
@@ -326,6 +347,7 @@ object AppPrefs {
                                     originalParentUri = d.optString("originalParentUri", null),
                                     originalName = d.optString("originalName", null),
                                     fileName = d.optString("fileName", null),
+                                    oldFrames = d.optString("oldFrames", null),
                                     restored = d.optBoolean("restored", false)
                                 )
                             )
@@ -387,6 +409,7 @@ object AppPrefs {
                 d.originalParentUri?.let { dObj.put("originalParentUri", it) }
                 d.originalName?.let { dObj.put("originalName", it) }
                 d.fileName?.let { dObj.put("fileName", it) }
+                d.oldFrames?.let { dObj.put("oldFrames", it) }
                 if (d.restored) dObj.put("restored", true)
                 detailsArr.put(dObj)
             }
@@ -629,6 +652,23 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
     var sortProgress by remember { mutableStateOf(0 to 0) }
     var sortFailures by remember { mutableStateOf(listOf<FailureDetail>()) }
 
+    var renameDone by remember { mutableStateOf(false) }
+
+    // ---- מצב תיוג MP3 ----
+    var tagFolderUri by remember { mutableStateOf<Uri?>(null) }
+    var hasTagFolder by remember { mutableStateOf(false) }
+    var tagItems by remember { mutableStateOf(listOf<TagItem>()) }
+    var isScanningTag by remember { mutableStateOf(false) }
+    var tagProgress by remember { mutableStateOf(0 to 0) }
+    var tagStatusText by remember { mutableStateOf("") }
+    var tagStatusOk by remember { mutableStateOf(true) }
+    var tagQuery by remember { mutableStateOf("") }
+    var tagFailures by remember { mutableStateOf(listOf<FailureDetail>()) }
+    var tagAlreadyCount by remember { mutableStateOf(0) }
+    var tagDone by remember { mutableStateOf(false) }
+    var knownArtists by remember { mutableStateOf(setOf<String>()) }
+    var approvedArtists by remember { mutableStateOf(setOf<String>()) }
+
     // ---- אישור/דיאלוגים ----
     var confirmStep by remember { mutableStateOf<ConfirmStep?>(null) }
     // תיקיות מקור שהתרוקנו לגמרי אחרי מיון - מוצגות למשתמש בדיאלוג נפרד,
@@ -688,6 +728,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
         when (initialModeExtra.value) {
             "RENAME" -> mode = AppMode.RENAME
             "SORT" -> mode = AppMode.SORT
+            "TAG" -> mode = AppMode.TAG
         }
         if (initialModeExtra.value != null) initialModeExtra.value = null
     }
@@ -717,6 +758,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
             hasRenameFolder = true
             renameStatusText = ""
             renameFailures = emptyList()
+            renameDone = false
             scope.launch {
                 isScanningRename = true
                 val result = withContext(Dispatchers.IO) {
@@ -764,6 +806,49 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                 android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
             AppPrefs.setDefaultRoot(context, uri.toString())
+        }
+    }
+
+    // סריקת תיקיית התיוג: טוען את רשימת האמנים המאושרים + תיקיות האמנים הקיימות
+    // (מתיקיית האב הקבועה בהגדרות, אם יש) כדי לזהות אמנים שאינם "חשודים".
+    fun refreshTag(uri: Uri) {
+        if (isScanningTag) return
+        scope.launch {
+            isScanningTag = true
+            tagProgress = 0 to 0
+            try {
+                val approved = withContext(Dispatchers.IO) {
+                    AppPrefs.getApprovedArtists(context).map { normalizeName(it).lowercase() }.toSet()
+                }
+                approvedArtists = approved
+                val known = withContext(Dispatchers.IO) { loadKnownArtists(context, AppPrefs.getDefaultRoot(context)) }
+                knownArtists = known
+                val result = withContext(Dispatchers.IO) {
+                    scanTagFolder(context, uri, AppPrefs.getIgnoreList(context), known, approved) { done, total -> tagProgress = done to total }
+                }
+                tagItems = result.items
+                tagAlreadyCount = result.alreadyTagged
+            } finally {
+                isScanningTag = false
+            }
+        }
+    }
+
+    val tagFolderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+            tagFolderUri = uri
+            hasTagFolder = true
+            tagStatusText = ""
+            tagFailures = emptyList()
+            tagDone = false
+            tagItems = emptyList()
+            refreshTag(uri)
         }
     }
 
@@ -833,6 +918,8 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
             val root = sortRootUri
             val folder = sortFolderUri
             if (root != null && folder != null) refreshSort(folder, root, true)
+        } else if (mode == AppMode.TAG && hasTagFolder) {
+            tagFolderUri?.let { refreshTag(it) }
         }
     }
 
@@ -904,6 +991,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                 renameStatusText = "הושלם: ${result.successCount} הצליחו" + if (result.failures.isNotEmpty()) ", ${result.failures.size} נכשלו" else ""
 
                 if (result.successCount > 0) {
+                    renameDone = true
                     val uri = renameFolderUri
                     if (uri != null) {
                         undoBatch = UndoBatch(
@@ -1193,6 +1281,87 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
         }
     }
 
+    // ---- ביצוע תיוג בפועל ----
+    fun runTag(items: List<TagItem>) {
+        if (isOperationRunning) return
+        val folderUriForRun = tagFolderUri ?: return
+        scope.launch {
+            var wl: PowerManager.WakeLock? = null
+            try {
+                isOperationRunning = true
+                operationTitle = "מתייג קבצים..."
+                operationProgress = 0 to items.size
+
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                wl = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BatchRename:tag")
+                wl?.acquire(10 * 60 * 1000L)
+
+                val notifyStep = maxOf(1, items.size / 20)
+                val result = withContext(Dispatchers.IO) {
+                    performTag(context, items) { done, total ->
+                        operationProgress = done to total
+                        if (done == total || done % notifyStep == 0) {
+                            postProgressNotification(context, "מתייג קבצים...", done, total)
+                        }
+                    }
+                }
+                cancelProgressNotification(context)
+                tagFailures = result.failures
+                tagStatusOk = result.failures.isEmpty()
+                tagStatusText = "הושלם: ${result.successCount} תויגו" + if (result.failures.isNotEmpty()) ", ${result.failures.size} נכשלו" else ""
+
+                if (result.successCount > 0) {
+                    tagDone = true
+                    undoBatch = UndoBatch(
+                        id = System.currentTimeMillis(),
+                        summary = "תויגו ${result.successCount} קבצים",
+                        actions = result.records.map { UndoAction.Tag(folderUriForRun, it.fileName, it.oldFrames) },
+                        onRefresh = { refreshTag(folderUriForRun) }
+                    )
+                }
+
+                AppPrefs.addHistoryEntry(
+                    context,
+                    HistoryEntry(
+                        "tag", result.successCount, result.failures.size, System.currentTimeMillis(),
+                        details = result.records.map { r ->
+                            HistoryDetail(
+                                "tag", r.fileName, r.displayTo,
+                                folderUri = folderUriForRun.toString(),
+                                fileName = r.fileName,
+                                oldFrames = r.oldFrames
+                            )
+                        }
+                    )
+                )
+                postCompletionNotification(context, APP_NAME, "תיוג הושלם: ${result.successCount} קבצים")
+
+                refreshTag(folderUriForRun)
+            } finally {
+                cancelProgressNotification(context)
+                wl?.release()
+                isOperationRunning = false
+            }
+        }
+    }
+
+    fun startTagConfirmFlow(items: List<TagItem>) {
+        if (isOperationRunning || isPreparing) return
+        confirmStep = ConfirmStep.Preview(
+            PreviewStats(totalFiles = items.size, newFoldersCount = 0, duplicatesCount = 0, showDuplicates = false)
+        ) {
+            confirmStep = null
+            if (items.size > BIG_BATCH_THRESHOLD) {
+                confirmStep = ConfirmStep.BigBatch(items.size) {
+                    confirmStep = null
+                    runTag(items)
+                }
+            } else {
+                runTag(items)
+            }
+        }
+    }
+
     val renameCheckedCount = renameItems.count { it.checked.value }
     val sortCheckedCount = sortItems.count { it.checked.value }
 
@@ -1210,6 +1379,14 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
     val sortFilteredChecked = filteredSort.count { it.checked.value }
     val sortAllFilteredSelected = filteredSort.isNotEmpty() && sortFilteredChecked == filteredSort.size
 
+    val tagCheckedCount = tagItems.count { it.checked.value }
+    val filteredTag = remember(tagItems, tagQuery) {
+        if (tagQuery.isBlank()) tagItems
+        else tagItems.filter { it.fileName.contains(tagQuery, true) || it.artist.value.contains(tagQuery, true) }
+    }
+    val tagFilteredChecked = filteredTag.count { it.checked.value }
+    val tagAllFilteredSelected = filteredTag.isNotEmpty() && tagFilteredChecked == filteredTag.size
+
     val groupedSort = remember(filteredSort) {
         val groups = filteredSort.groupBy { it.artist }
         groups.keys.sortedWith(
@@ -1221,7 +1398,8 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
 
         // ---------- כותרת מודרנית: פינות תחתונות מעוגלות + צל ----------
         // כשיש רשימת תוצאות על המסך, הכותרת מצטמצמת כדי לפנות מקום לתוכן.
-        val hasListShowing = (mode == AppMode.RENAME && renameItems.isNotEmpty()) || (mode == AppMode.SORT && sortItems.isNotEmpty())
+        val hasListShowing = (mode == AppMode.RENAME && renameItems.isNotEmpty()) || (mode == AppMode.SORT && sortItems.isNotEmpty()) ||
+            (mode == AppMode.TAG && tagItems.isNotEmpty())
         val headerVPad = if (hasListShowing && !searchExpanded) 10.dp else 16.dp
 
         Box(
@@ -1263,6 +1441,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                                 when (mode) {
                                     AppMode.RENAME -> "שינוי שמות קבצים"
                                     AppMode.SORT -> "מיון סינגלים"
+                                    AppMode.TAG -> "תיוג קבצי MP3"
                                     AppMode.SETTINGS -> "הגדרות"
                                     AppMode.HISTORY -> "היסטוריית פעולות"
                                     null -> APP_NAME
@@ -1273,6 +1452,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                             val subtitle = when (mode) {
                                 AppMode.RENAME -> if (renameItems.isNotEmpty()) "${renameItems.size} קבצים" else null
                                 AppMode.SORT -> if (sortItems.isNotEmpty()) "${sortItems.size} שירים" else null
+                                AppMode.TAG -> if (tagItems.isNotEmpty()) "${tagItems.size} קבצים" else null
                                 else -> null
                             }
                             if (subtitle != null && !hasListShowing) {
@@ -1293,7 +1473,9 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                             HeaderIconButton(Icons.Filled.History, "היסטוריה") { mode = AppMode.HISTORY }
                             HeaderIconButton(Icons.Filled.Settings, "הגדרות") { mode = AppMode.SETTINGS }
                         }
-                        if ((mode == AppMode.RENAME && renameItems.isNotEmpty()) || (mode == AppMode.SORT && sortItems.isNotEmpty())) {
+                        if ((mode == AppMode.RENAME && renameItems.isNotEmpty()) || (mode == AppMode.SORT && sortItems.isNotEmpty()) ||
+                            (mode == AppMode.TAG && tagItems.isNotEmpty())
+                        ) {
                             HeaderIconButton(Icons.Filled.Search, "חיפוש") { searchExpanded = !searchExpanded }
                         }
                         if (historyHasItems) {
@@ -1302,6 +1484,9 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                         }
                         if (mode == AppMode.RENAME && hasRenameFolder) {
                             HeaderIconButton(Icons.Filled.FolderOpen, "החלף תיקייה") { renameFolderPicker.launch(null) }
+                        }
+                        if (mode == AppMode.TAG && hasTagFolder) {
+                            HeaderIconButton(Icons.Filled.FolderOpen, "החלף תיקייה") { tagFolderPicker.launch(null) }
                         }
                         if (mode == AppMode.SORT && (hasSortRoot || hasSortFolder)) {
                             Box {
@@ -1330,6 +1515,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                         val (queryValue, onQueryChange, placeholder) = when (mode) {
                             AppMode.RENAME -> Triple(renameQuery, { s: String -> renameQuery = s }, "חפש קובץ...")
                             AppMode.SORT -> Triple(sortQuery, { s: String -> sortQuery = s }, "חפש שיר או אמן...")
+                            AppMode.TAG -> Triple(tagQuery, { s: String -> tagQuery = s }, "חפש קובץ או אמן...")
                             AppMode.HISTORY -> Triple(historySearchQuery, { s: String -> historySearchQuery = s }, "חיפוש לפי שם קובץ בכל ההיסטוריה...")
                             else -> Triple("", { _: String -> }, "")
                         }
@@ -1399,21 +1585,29 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
 
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 ActionTile(
+                                    icon = Icons.Filled.LocalOffer,
+                                    title = "תיוג MP3",
+                                    subtitle = "כתיבת תגיות לפי שם הקובץ",
+                                    gradient = Brush.linearGradient(listOf(PrimaryDark, Accent)),
+                                    modifier = Modifier.weight(1f)
+                                ) { mode = AppMode.TAG }
+
+                                ActionTile(
                                     icon = Icons.Filled.DriveFileRenameOutline,
                                     title = "שינוי שמות",
                                     subtitle = "החלפת סדר בשמות קבצים",
                                     gradient = TileGradient,
                                     modifier = Modifier.weight(1f)
                                 ) { mode = AppMode.RENAME }
-
-                                ActionTile(
-                                    icon = Icons.Filled.LibraryMusic,
-                                    title = "מיון סינגלים",
-                                    subtitle = "מיון שירים לפי תגיות",
-                                    gradient = Brush.linearGradient(listOf(Accent, Primary)),
-                                    modifier = Modifier.weight(1f)
-                                ) { mode = AppMode.SORT }
                             }
+                            Spacer(modifier = Modifier.height(12.dp))
+                            ActionTile(
+                                icon = Icons.Filled.LibraryMusic,
+                                title = "מיון סינגלים",
+                                subtitle = "מיון שירים לפי תגיות",
+                                gradient = Brush.linearGradient(listOf(Accent, Primary)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) { mode = AppMode.SORT }
 
                             Spacer(modifier = Modifier.height(24.dp))
                         }
@@ -1527,6 +1721,70 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                     }
                 }
 
+                // ---------- מצב תיוג MP3 ----------
+                AppMode.TAG -> {
+                    if (!hasTagFolder) {
+                        EmptyFolderPrompt(
+                            icon = Icons.Filled.LocalOffer,
+                            title = "בחר תיקייה",
+                            description = "התיקייה עם קבצי ה-MP3 ששמם בתבנית \"אמן - שיר\"",
+                            tip = "התיוג כותב כותרת (השיר), אמן, אמן האלבום ואלבום בצורה \"אמן $SINGLES_WORD\". אחריו ממשיכים לשינוי שמות ולמיון",
+                            onClick = { tagFolderPicker.launch(null) }
+                        )
+                    } else if (isScanningTag) {
+                        SkeletonScanningList("סורק קבצים ובודק תגיות... (${tagProgress.first}/${tagProgress.second})")
+                    } else {
+                        if (tagStatusText.isNotEmpty()) StatusBanner(tagStatusText, tagStatusOk)
+                        if (tagFailures.isNotEmpty()) FailuresPanel(tagFailures)
+
+                        if (tagItems.isNotEmpty()) {
+                            SelectAllRow(tagFilteredChecked, filteredTag.size, tagAllFilteredSelected) {
+                                val newValue = !tagAllFilteredSelected
+                                filteredTag.forEach { it.checked.value = newValue }
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            }
+                            if (tagAlreadyCount > 0) {
+                                Text(
+                                    "$tagAlreadyCount קבצים כבר מתויגים ודולגו",
+                                    fontSize = 11.sp, color = colors.mutedText, modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        when {
+                            filteredTag.isEmpty() && tagItems.isNotEmpty() -> EmptyState(Icons.Filled.SearchOff, "אין תוצאות לחיפוש")
+                            tagItems.isEmpty() -> EmptyState(
+                                if (tagAlreadyCount > 0) Icons.Filled.CheckCircle else Icons.Filled.SearchOff,
+                                if (tagAlreadyCount > 0) "כל הקבצים ($tagAlreadyCount) כבר מתויגים" else "לא נמצאו קבצי MP3 בתבנית \"אמן - שיר\""
+                            )
+                            else -> LazyColumn(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                contentPadding = PaddingValues(bottom = 18.dp)
+                            ) {
+                                items(filteredTag) { item ->
+                                    TagCard(
+                                        item = item,
+                                        haptics = haptics,
+                                        suspicionOf = { a -> artistSuspicion(a, knownArtists, approvedArtists) },
+                                        onApproveArtist = {
+                                            val name = normalizeName(item.artist.value)
+                                            approvedArtists = approvedArtists + name.lowercase()
+                                            AppPrefs.setApprovedArtists(
+                                                context,
+                                                (AppPrefs.getApprovedArtists(context) + name).distinctBy { it.lowercase() }
+                                            )
+                                            item.checked.value = true
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // ---------- מסך הגדרות ----------
                 AppMode.SETTINGS -> {
                     SettingsScreen(
@@ -1575,20 +1833,50 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
         val showConfirm = when (mode) {
             AppMode.RENAME -> hasRenameFolder && renameItems.isNotEmpty()
             AppMode.SORT -> hasSortRoot && hasSortFolder && sortItems.isNotEmpty()
+            AppMode.TAG -> hasTagFolder && tagItems.isNotEmpty()
             else -> false
         }
-        AnimatedVisibility(visible = showConfirm) {
+        // כפתורי "המשך" בין השלבים: תיוג -> שינוי שמות -> מיון (אחד אחרי השני, לא אשף).
+        val showContinue = (mode == AppMode.TAG && hasTagFolder && tagDone) ||
+            (mode == AppMode.RENAME && hasRenameFolder && renameDone)
+        AnimatedVisibility(visible = showConfirm || showContinue) {
             Surface(shadowElevation = 12.dp, color = colors.cardBg) {
-                Box(modifier = Modifier.padding(10.dp)) {
-                    if (mode == AppMode.RENAME) {
-                        ConfirmButton("אשר ורץ ($renameCheckedCount)", renameCheckedCount > 0 && !isOperationRunning) {
-                            startRenameConfirmFlow(renameItems.filter { it.checked.value })
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (mode == AppMode.TAG && showContinue) {
+                        ContinueButton("המשך לשינוי שמות", Icons.Filled.DriveFileRenameOutline, !isOperationRunning) {
+                            renameFolderUri = tagFolderUri
+                            hasRenameFolder = true
+                            renameItems = emptyList()
+                            renameStatusText = ""
+                            renameFailures = emptyList()
+                            renameDone = false
+                            mode = AppMode.RENAME
                         }
-                    } else if (mode == AppMode.SORT) {
-                        ConfirmButton("אשר והעבר ($sortCheckedCount)", sortCheckedCount > 0 && !isOperationRunning) {
-                            val root = sortRootUri ?: return@ConfirmButton
-                            val folder = sortFolderUri ?: return@ConfirmButton
-                            startSortConfirmFlow(sortItems.filter { it.checked.value }, root, folder)
+                    } else if (mode == AppMode.RENAME && showContinue) {
+                        ContinueButton("המשך למיון סינגלים", Icons.Filled.LibraryMusic, !isOperationRunning) {
+                            sortFolderUri = renameFolderUri
+                            hasSortFolder = true
+                            sortItems = emptyList()
+                            sortStatusText = ""
+                            sortFailures = emptyList()
+                            mode = AppMode.SORT
+                        }
+                    }
+                    if (showConfirm) {
+                        if (mode == AppMode.RENAME) {
+                            ConfirmButton("אשר ורץ ($renameCheckedCount)", renameCheckedCount > 0 && !isOperationRunning) {
+                                startRenameConfirmFlow(renameItems.filter { it.checked.value })
+                            }
+                        } else if (mode == AppMode.SORT) {
+                            ConfirmButton("אשר והעבר ($sortCheckedCount)", sortCheckedCount > 0 && !isOperationRunning) {
+                                val root = sortRootUri ?: return@ConfirmButton
+                                val folder = sortFolderUri ?: return@ConfirmButton
+                                startSortConfirmFlow(sortItems.filter { it.checked.value }, root, folder)
+                            }
+                        } else if (mode == AppMode.TAG) {
+                            ConfirmButton("תייג ($tagCheckedCount)", tagCheckedCount > 0 && !isOperationRunning) {
+                                startTagConfirmFlow(tagItems.filter { it.checked.value })
+                            }
                         }
                     }
                 }
@@ -1744,6 +2032,7 @@ fun PreviewDashboardDialog(stats: PreviewStats, onDismiss: () -> Unit, onProceed
                         tint = Accent
                     )
                 }
+                if (stats.showDuplicates) {
                 Spacer(modifier = Modifier.height(10.dp))
                 val dupCount = stats.duplicatesCount
                 if (dupCount == null) {
@@ -1766,6 +2055,7 @@ fun PreviewDashboardDialog(stats: PreviewStats, onDismiss: () -> Unit, onProceed
                         tint = if (dupCount > 0) colors.warnText else SuccessColor,
                         warn = dupCount > 0
                     )
+                }
                 }
 
                 Spacer(modifier = Modifier.height(22.dp))
@@ -2435,6 +2725,107 @@ fun NameRow(label: String, name: String, isNew: Boolean, maxLines: Int = 2, font
     }
 }
 
+// כרטיס תיוג: שם הקובץ, שדות אמן/שיר הניתנים לעריכה, האלבום שייכתב, ותג אזהרה
+// כשהשם נראה כמו כמה אמנים (עם כפתור "זה אמן אחד" ששומר אותו ברשימת המאושרים).
+@Composable
+fun TagCard(
+    item: TagItem,
+    haptics: androidx.compose.ui.hapticfeedback.HapticFeedback,
+    suspicionOf: (String) -> String?,
+    onApproveArtist: () -> Unit
+) {
+    val colors = LocalAppColors.current
+    val artist = item.artist.value
+    val reason = item.formatIssue ?: suspicionOf(artist)
+    Surface(
+        onClick = { item.checked.value = !item.checked.value; haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
+        shape = RoundedCornerShape(16.dp), color = colors.cardBg, shadowElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth().animateContentSize()
+    ) {
+        Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(
+                checked = item.checked.value, onCheckedChange = null,
+                colors = CheckboxDefaults.colors(checkedColor = Primary, uncheckedColor = colors.mutedText, checkmarkColor = Color.White)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                NameRow("קובץ", item.fileName, false, maxLines = Int.MAX_VALUE, fontSize = 12.sp)
+                Spacer(modifier = Modifier.height(6.dp))
+                EditableNameRow("אמן", item.artist)
+                Spacer(modifier = Modifier.height(3.dp))
+                EditableNameRow("שיר", item.title)
+                Spacer(modifier = Modifier.height(3.dp))
+                NameRow("אלבום", tagAlbumFor(normalizeName(artist)), true, maxLines = Int.MAX_VALUE, fontSize = 12.sp)
+                if (reason != null) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Surface(shape = RoundedCornerShape(6.dp), color = colors.warnChip) {
+                        Row(modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.WarningAmber, contentDescription = null, tint = colors.warnText, modifier = Modifier.size(12.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(reason, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = colors.warnText)
+                        }
+                    }
+                    if (item.formatIssue == null) {
+                        TextButton(onClick = onApproveArtist, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                            Icon(Icons.Filled.Person, contentDescription = null, tint = Primary, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("זה אמן אחד - אשר ושמור ברשימה", fontSize = 11.sp, color = Primary, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun EditableNameRow(label: String, state: MutableState<String>) {
+    val colors = LocalAppColors.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Surface(shape = RoundedCornerShape(6.dp), color = colors.oldChip) {
+            Text(
+                label, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                fontSize = 10.sp, fontWeight = FontWeight.Bold, color = colors.mutedText
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        BasicTextField(
+            value = state.value,
+            onValueChange = { state.value = it },
+            textStyle = androidx.compose.ui.text.TextStyle(
+                fontSize = 13.sp, fontWeight = FontWeight.Medium, color = if (colors.isDark) Color.White else Color.Black
+            ),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(Primary),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(8.dp))
+                .background(colors.oldChip.copy(alpha = 0.6f))
+                .padding(horizontal = 8.dp, vertical = 6.dp)
+        )
+    }
+}
+
+// כפתור משני ("המשך לשלב הבא") - מתחת/מעל כפתור האישור הראשי.
+@Composable
+fun ContinueButton(label: String, icon: ImageVector, enabled: Boolean, onClick: () -> Unit) {
+    val colors = LocalAppColors.current
+    Surface(
+        onClick = onClick, enabled = enabled, shape = RoundedCornerShape(16.dp),
+        color = colors.newChip, border = BorderStroke(1.dp, Primary.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, contentDescription = null, tint = Primary, modifier = Modifier.size(20.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(label, color = Primary, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+        }
+    }
+}
+
 // ==================== מסך הגדרות ====================
 @Composable
 fun SettingsScreen(context: Context, themeModeState: MutableState<String>, onPickDefaultRoot: () -> Unit) {
@@ -2460,7 +2851,7 @@ fun SettingsScreen(context: Context, themeModeState: MutableState<String>, onPic
                         if (defaultRoot == null) "לא נבחרה תיקייה" else (defaultRootName ?: "תיקייה נבחרה"),
                         fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
-                    Text("תיטען אוטומטית במצב מיון סינגלים", fontSize = 11.sp, color = colors.mutedText)
+                    Text("תיטען אוטומטית במצב מיון סינגלים, ומשמשת בתיוג לזיהוי אמנים קיימים", fontSize = 11.sp, color = colors.mutedText)
                 }
                 Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = colors.mutedText)
             }
@@ -2477,6 +2868,9 @@ fun SettingsScreen(context: Context, themeModeState: MutableState<String>, onPic
 
         Spacer(modifier = Modifier.height(24.dp))
         IgnoreListSection(context)
+
+        Spacer(modifier = Modifier.height(24.dp))
+        ApprovedArtistsSection(context)
 
         Spacer(modifier = Modifier.height(24.dp))
         AutoCleanupSection(context)
@@ -2755,6 +3149,81 @@ fun IgnoreListSection(context: Context) {
     }
 }
 
+// אמנים מאושרים (תיוג): שמות שהמשתמש אישר כ"אמן יחיד" - לא יסומנו כחשודים
+// במסך התיוג, גם אם מופיעה בהם מילה שמתחילה ב-ו' (למשל "ארי וויס").
+@Composable
+fun ApprovedArtistsSection(context: Context) {
+    val colors = LocalAppColors.current
+    var items by remember { mutableStateOf(AppPrefs.getApprovedArtists(context)) }
+    var newName by remember { mutableStateOf("") }
+
+    SectionHeader(
+        Icons.Filled.Person, "אמנים מאושרים לתיוג",
+        "שמות שהם אמן אחד (למשל \"ארי וויס\") - לא יסומנו כ\"אולי כמה אמנים\" במסך התיוג"
+    )
+    Spacer(modifier = Modifier.height(10.dp))
+
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Surface(shape = RoundedCornerShape(12.dp), color = colors.cardBg, shadowElevation = 1.dp, modifier = Modifier.weight(1f)) {
+            BasicTextField(
+                value = newName,
+                onValueChange = { newName = it },
+                singleLine = true,
+                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp, color = if (colors.isDark) Color.White else Color.Black),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(Primary),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+                decorationBox = { innerTextField ->
+                    Box {
+                        if (newName.isEmpty()) {
+                            Text("שם אמן, למשל: ארי וויס", fontSize = 13.sp, color = colors.mutedText)
+                        }
+                        innerTextField()
+                    }
+                }
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Surface(
+            onClick = {
+                val name = normalizeName(newName)
+                if (name.isNotEmpty() && items.none { it.equals(name, ignoreCase = true) }) {
+                    items = items + name
+                    AppPrefs.setApprovedArtists(context, items)
+                    newName = ""
+                }
+            },
+            shape = RoundedCornerShape(12.dp), color = Primary
+        ) {
+            Icon(Icons.Filled.Add, contentDescription = "הוסף", tint = Color.White, modifier = Modifier.padding(10.dp).size(20.dp))
+        }
+    }
+
+    if (items.isNotEmpty()) {
+        Spacer(modifier = Modifier.height(10.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items.forEach { name ->
+                Surface(shape = RoundedCornerShape(10.dp), color = colors.newChip, modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(name, fontSize = 13.sp, color = Primary, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        IconButton(
+                            onClick = {
+                                items = items.filter { it != name }
+                                AppPrefs.setApprovedArtists(context, items)
+                            },
+                            modifier = Modifier.size(22.dp)
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "הסר", tint = colors.mutedText, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // כותרת אחידה לכל סקשן במסך ההגדרות - אייקון בעיגול קטן + כותרת, ותת-כותרת
 // אופציונלית. כך כל הסקשנים נראים כמו "אותה שפה", ולא כל אחד מעוצב קצת אחרת.
 @Composable
@@ -2812,6 +3281,7 @@ fun HistoryScreen(context: Context, refreshKey: Int, searchQuery: String) {
                 when (typeFilter) {
                     "rename" -> entry.type == "rename"
                     "sort" -> entry.type == "sort"
+                    "tag" -> entry.type == "tag"
                     "failed" -> entry.failedCount > 0
                     else -> true
                 }
@@ -2866,6 +3336,7 @@ fun HistoryScreen(context: Context, refreshKey: Int, searchQuery: String) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 ThemeChip("הכל", typeFilter == "all") { typeFilter = "all" }
+                ThemeChip("תיוג", typeFilter == "tag") { typeFilter = "tag" }
                 ThemeChip("שינוי שמות", typeFilter == "rename") { typeFilter = "rename" }
                 ThemeChip("מיון", typeFilter == "sort") { typeFilter = "sort" }
                 ThemeChip("עם כשלונות", typeFilter == "failed") { typeFilter = "failed" }
@@ -2981,14 +3452,22 @@ fun HistoryRow(
                 modifier = Modifier.fillMaxWidth().clickable(enabled = entry.details.isNotEmpty(), onClick = onToggleExpand),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val icon = if (entry.type == "rename") Icons.Filled.DriveFileRenameOutline else Icons.Filled.LibraryMusic
+                val icon = when (entry.type) {
+                    "rename" -> Icons.Filled.DriveFileRenameOutline
+                    "tag" -> Icons.Filled.LocalOffer
+                    else -> Icons.Filled.LibraryMusic
+                }
                 Box(modifier = Modifier.size(38.dp).clip(CircleShape).background(colors.newChip), contentAlignment = Alignment.Center) {
                     Icon(icon, contentDescription = null, tint = Primary, modifier = Modifier.size(18.dp))
                 }
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        if (entry.type == "rename") "שונו שמות של ${entry.count} קבצים" else "${entry.count} שירים הועברו לתיקיות אמנים",
+                        when (entry.type) {
+                            "rename" -> "שונו שמות של ${entry.count} קבצים"
+                            "tag" -> "תויגו ${entry.count} קבצים"
+                            else -> "${entry.count} שירים הועברו לתיקיות אמנים"
+                        },
                         fontSize = 13.sp, fontWeight = FontWeight.Bold
                     )
                     Text(friendlyHistoryDate(entry.timestamp, dateFormat), fontSize = 11.sp, color = colors.mutedText)
@@ -3126,6 +3605,7 @@ private fun HistoryDetailLine(
     // היה", למטה "מה נהיה" - כל אחת עם תווית מפורשת. שמות מלאים בלי חיתוך.
     // פרט שכבר שוחזר מוצג עמום עם תגית "שוחזר"; כפתור תיקייה פותח אותה בקבצים.
     val isMove = d.kind == "move"
+    val isTag = d.kind == "tag"
     val frameModifier = if (framed) {
         Modifier
             .clip(RoundedCornerShape(10.dp))
@@ -3139,14 +3619,14 @@ private fun HistoryDetailLine(
         ) {
             Row(verticalAlignment = Alignment.Top) {
                 Text(
-                    if (isMove) "קובץ" else "לפני", fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                    if (isMove || isTag) "קובץ" else "לפני", fontSize = 10.sp, fontWeight = FontWeight.Bold,
                     color = colors.mutedText, modifier = Modifier.width(34.dp).padding(top = 1.dp)
                 )
                 Text(d.displayFrom, fontSize = 12.sp, color = colors.mutedText, modifier = Modifier.weight(1f))
             }
             Row(verticalAlignment = Alignment.Top) {
                 Text(
-                    if (isMove) "אל" else "אחרי", fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                    if (isMove) "אל" else if (isTag) "תגיות" else "אחרי", fontSize = 10.sp, fontWeight = FontWeight.Bold,
                     color = Primary, modifier = Modifier.width(34.dp).padding(top = 1.dp)
                 )
                 Text(
@@ -3290,9 +3770,9 @@ fun scanRenameFolder(
 // DocumentFile.listFiles() מחזיר רק מזהים, וכל קריאה ל-.name אחר כך היא שאילתת SAF
 // נפרדת לכל קובץ - באלפי קבצים זה לוקח שניות. כאן שליפה אחת (cursor) שמחזירה
 // מזהה + שם + סוג לכל הילדים בבת אחת.
-private data class ChildInfo(val name: String, val docId: String, val isDir: Boolean)
+internal data class ChildInfo(val name: String, val docId: String, val isDir: Boolean)
 
-private fun fastListChildren(context: Context, dir: DocumentFile): List<ChildInfo> {
+internal fun fastListChildren(context: Context, dir: DocumentFile): List<ChildInfo> {
     try {
         val dirUri = dir.uri
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(dirUri, DocumentsContract.getDocumentId(dirUri))
@@ -3439,7 +3919,7 @@ private fun extractArtistFromTags(context: Context, uri: Uri): String? {
 
 // מנרמל שם: מסיר רווחים כפולים/מובילים, כדי שהתאמת תיקיות תהיה עקבית
 // גם אם בתגית יש רווחים נוספים שלא נראים לעין.
-private fun normalizeName(raw: String): String = raw.trim().replace(Regex("\\s+"), " ")
+internal fun normalizeName(raw: String): String = raw.trim().replace(Regex("\\s+"), " ")
 
 // מחליף תווים שאסורים/בעייתיים בשמות קבצים ותיקיות (כמו "/" באמן בשם "AC/DC")
 // בתו בטוח - כדי שספק האחסון לא "ינקה" אותם בעצמו בשקט בזמן יצירת תיקייה. בלי
@@ -3448,7 +3928,7 @@ private fun normalizeName(raw: String): String = raw.trim().replace(Regex("\\s+"
 private fun sanitizeFileName(raw: String): String = raw.replace(Regex("[/\\\\:*?\"<>|]"), "_")
 
 // מחפש תת-תיקייה לפי שם, בהתעלם מרווחים מיותרים ומרישיות.
-private fun DocumentFile.findChildByName(name: String): DocumentFile? {
+internal fun DocumentFile.findChildByName(name: String): DocumentFile? {
     val target = normalizeName(name)
     return listFiles().firstOrNull { child ->
         val childName = child.name ?: return@firstOrNull false
@@ -3781,6 +4261,7 @@ fun performUndo(context: Context, batch: UndoBatch) {
         when (action) {
             is UndoAction.Rename -> undoRename(context, action.folderUri, action.newName, action.oldName)
             is UndoAction.Move -> undoMove(context, action.record)
+            is UndoAction.Tag -> undoTag(context, action.folderUri, action.fileName, action.oldFrames)
         }
     }
 }
@@ -3819,6 +4300,14 @@ fun restoreHistoryDetails(context: Context, details: List<HistoryDetail>): Tripl
                         if (destDir != null && originalParent != null) {
                             undoMove(context, MoveRecord(destDir, fileName, originalParent, originalName))
                         } else false
+                    } else false
+                }
+                "tag" -> {
+                    val folderUri = d.folderUri?.let { Uri.parse(it) }
+                    val fileName = d.fileName
+                    val oldFrames = d.oldFrames
+                    if (folderUri != null && fileName != null && oldFrames != null) {
+                        undoTag(context, folderUri, fileName, oldFrames)
                     } else false
                 }
                 else -> false
