@@ -184,7 +184,9 @@ data class SortItem(
     val destDisplay: String,
     val willCreateFolder: Boolean,
     val placeDirectlyInArtistFolder: Boolean,
-    val checked: MutableState<Boolean>
+    val checked: MutableState<Boolean>,
+    // true = אין בכלל תיקייה לאמן הזה (לא רק חסרה תיקיית "סינגלים" בתוכה)
+    val artistFolderMissing: Boolean = false
 )
 
 data class FailureDetail(val fileName: String, val reason: String)
@@ -272,6 +274,8 @@ private const val KEY_HISTORY = "history_entries"
 private const val KEY_IGNORE_LIST = "ignore_list"
 private const val KEY_PENDING_SORT = "pending_sort"
 private const val KEY_APPROVED_ARTISTS = "approved_artists"
+private const val KEY_FALLBACK_DIR = "fallback_dir_uri"
+private const val KEY_USE_FALLBACK = "use_fallback_dir"
 private const val MAX_HISTORY_ENTRIES = 25
 
 object AppPrefs {
@@ -299,6 +303,16 @@ object AppPrefs {
         val arr = JSONArray()
         items.forEach { arr.put(it) }
         prefs(context).edit().putString(KEY_IGNORE_LIST, arr.toString()).apply()
+    }
+
+    // תיקייה אליה נשלחים שירים של אמנים שאין להם תיקייה (במקום ליצור תיקיית אמן חדשה).
+    fun getFallbackDir(context: Context): String? = prefs(context).getString(KEY_FALLBACK_DIR, null)
+    fun setFallbackDir(context: Context, uri: String?) {
+        prefs(context).edit().putString(KEY_FALLBACK_DIR, uri).apply()
+    }
+    fun getUseFallback(context: Context): Boolean = prefs(context).getBoolean(KEY_USE_FALLBACK, true)
+    fun setUseFallback(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_USE_FALLBACK, value).apply()
     }
 
     // אמנים שהמשתמש אישר כ"אמן יחיד" (למשל "ארי וויס") - לא יסומנו יותר כחשודים בתיוג.
@@ -661,6 +675,17 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
 
     var renameDone by remember { mutableStateOf(false) }
 
+    // ---- תיקייה לאמנים ללא תיקייה (מיון) ----
+    var fallbackDirUri by remember { mutableStateOf(AppPrefs.getFallbackDir(context)) }
+    var useFallbackDir by remember { mutableStateOf(AppPrefs.getUseFallback(context)) }
+    val fallbackName = remember(fallbackDirUri) {
+        fallbackDirUri?.let { raw ->
+            try { DocumentFile.fromTreeUri(context, Uri.parse(raw))?.name } catch (e: Exception) { null } ?: "תיקיית אמנים ללא תיקייה"
+        }
+    }
+    // התיקייה שנקבעה לריצה הנוכחית (נקבעת ברגע האישור ונקראת בביצוע)
+    var pendingFallback by remember { mutableStateOf<DocumentFile?>(null) }
+
     // ---- מצב תיוג MP3 ----
     var tagFolderUri by remember { mutableStateOf<Uri?>(null) }
     var hasTagFolder by remember { mutableStateOf(false) }
@@ -813,6 +838,19 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                 android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
             AppPrefs.setDefaultRoot(context, uri.toString())
+        }
+    }
+
+    val fallbackDirPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+            AppPrefs.setFallbackDir(context, uri.toString())
+            fallbackDirUri = uri.toString()
         }
     }
 
@@ -1152,7 +1190,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                 }
                 val notifyStep = maxOf(1, items.size / 20)
                 val result = withContext(Dispatchers.IO) {
-                    performSort(context, root, items) { done, total ->
+                    performSort(context, root, items, pendingFallback) { done, total ->
                         sortProgress = done to total
                         operationProgress = done to total
                         if (done == total || done % notifyStep == 0) {
@@ -1286,10 +1324,15 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
     // הדיאלוג הראשון מוצג מיידית; כפילויות וגודל כולל מחושבים ברקע במקביל.
     fun startSortConfirmFlow(items: List<SortItem>, root: Uri, folder: Uri) {
         if (isOperationRunning || isPreparing) return
-        val newFolders = items.filter { it.willCreateFolder }.map { "${it.letter}/${it.artist}" }.distinct().size
+        val fallback: DocumentFile? = if (useFallbackDir) {
+            fallbackDirUri?.let { raw -> try { DocumentFile.fromTreeUri(context, Uri.parse(raw)) } catch (e: Exception) { null } }
+        } else null
+        pendingFallback = fallback
+        val newFolders = items.filter { it.willCreateFolder && !(fallback != null && it.artistFolderMissing) }
+            .map { "${it.letter}/${it.artist}" }.distinct().size
         val prep: Deferred<SortPrep> = scope.async(Dispatchers.IO) {
             try {
-                SortPrep(findDuplicateTargets(context, root, items), sumFileSizes(items))
+                SortPrep(findDuplicateTargets(context, root, items, fallback), sumFileSizes(items))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1733,6 +1776,13 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                         if (sortStatusText.isNotEmpty()) StatusBanner(sortStatusText, sortStatusOk)
                         if (sortFailures.isNotEmpty()) FailuresPanel(sortFailures)
 
+                        val missingCount = sortItems.count { it.artistFolderMissing }
+                        if (fallbackDirUri != null && missingCount > 0) {
+                            FallbackToggleRow(missingCount, fallbackName ?: "", useFallbackDir) {
+                                useFallbackDir = it
+                                AppPrefs.setUseFallback(context, it)
+                            }
+                        }
                         if (sortItems.isNotEmpty()) {
                             SelectAllRow(sortFilteredChecked, filteredSort.size, sortAllFilteredSelected) {
                                 val newValue = !sortAllFilteredSelected
@@ -1755,7 +1805,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                                     if (songs.size > 1) {
                                         item { GroupHeader(artist, songs.size) }
                                     }
-                                    items(songs) { item -> SortCard(item, haptics) }
+                                    items(songs) { item -> SortCard(item, haptics, if (useFallbackDir) fallbackName else null) }
                                 }
                             }
                         }
@@ -1841,7 +1891,13 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                     SettingsScreen(
                         context = context,
                         themeModeState = themeModeState,
-                        onPickDefaultRoot = { settingsRootPicker.launch(null) }
+                        onPickDefaultRoot = { settingsRootPicker.launch(null) },
+                        fallbackName = if (fallbackDirUri != null) fallbackName else null,
+                        onPickFallbackDir = { fallbackDirPicker.launch(null) },
+                        onClearFallbackDir = {
+                            AppPrefs.setFallbackDir(context, null)
+                            fallbackDirUri = null
+                        }
                     )
                 }
 
@@ -2727,8 +2783,10 @@ fun FileRenameCard(item: RenameItem, haptics: androidx.compose.ui.hapticfeedback
 }
 
 @Composable
-fun SortCard(item: SortItem, haptics: androidx.compose.ui.hapticfeedback.HapticFeedback) {
+fun SortCard(item: SortItem, haptics: androidx.compose.ui.hapticfeedback.HapticFeedback, fallbackName: String? = null) {
     val colors = LocalAppColors.current
+    // אמן בלי תיקייה + הוגדרה תיקיית ברירת מחדל: הקובץ יישלח אליה (ללא יצירת תיקייה חדשה)
+    val routed = fallbackName != null && item.artistFolderMissing
     Surface(
         onClick = { item.checked.value = !item.checked.value; haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
         shape = RoundedCornerShape(16.dp), color = colors.cardBg, shadowElevation = 1.dp,
@@ -2740,8 +2798,17 @@ fun SortCard(item: SortItem, haptics: androidx.compose.ui.hapticfeedback.HapticF
             Column(modifier = Modifier.weight(1f)) {
                 NameRow("קובץ", item.fileName, false)
                 Spacer(modifier = Modifier.height(3.dp))
-                NameRow("יעד", item.destDisplay, true, maxLines = Int.MAX_VALUE, fontSize = 12.sp)
-                if (item.willCreateFolder) {
+                NameRow("יעד", if (routed) "$fallbackName / ${item.fileName}" else item.destDisplay, true, maxLines = Int.MAX_VALUE, fontSize = 12.sp)
+                if (routed) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Surface(shape = RoundedCornerShape(6.dp), color = colors.newChip) {
+                        Row(modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.FolderSpecial, contentDescription = null, tint = Primary, modifier = Modifier.size(12.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("אין תיקיית אמן - יישלח ל-$fallbackName", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Primary)
+                        }
+                    }
+                } else if (item.willCreateFolder) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Surface(shape = RoundedCornerShape(6.dp), color = colors.warnChip) {
                         Row(modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2888,6 +2955,26 @@ fun EditableNameRow(label: String, state: MutableState<String>) {
     }
 }
 
+// מתג במסך המיון: אמנים שאין להם תיקייה - לשלוח לתיקייה שהוגדרה בהגדרות או ליצור להם תיקייה.
+@Composable
+fun FallbackToggleRow(count: Int, folderName: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val colors = LocalAppColors.current
+    Surface(shape = RoundedCornerShape(14.dp), color = colors.newChip, modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+        Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.FolderSpecial, contentDescription = null, tint = Primary, modifier = Modifier.size(20.dp))
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("$count שירים של אמנים בלי תיקייה", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    if (checked) "יישלחו ל: $folderName" else "ייווצרו להם תיקיות חדשות",
+                    fontSize = 11.sp, color = colors.mutedText, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
+            Switch(checked = checked, onCheckedChange = onChange)
+        }
+    }
+}
+
 // כפתור משני ("המשך לשלב הבא") - מתחת/מעל כפתור האישור הראשי.
 @Composable
 fun ContinueButton(label: String, icon: ImageVector, enabled: Boolean, onClick: () -> Unit) {
@@ -2910,7 +2997,14 @@ fun ContinueButton(label: String, icon: ImageVector, enabled: Boolean, onClick: 
 
 // ==================== מסך הגדרות ====================
 @Composable
-fun SettingsScreen(context: Context, themeModeState: MutableState<String>, onPickDefaultRoot: () -> Unit) {
+fun SettingsScreen(
+    context: Context,
+    themeModeState: MutableState<String>,
+    onPickDefaultRoot: () -> Unit,
+    fallbackName: String?,
+    onPickFallbackDir: () -> Unit,
+    onClearFallbackDir: () -> Unit
+) {
     val colors = LocalAppColors.current
     val defaultRoot = AppPrefs.getDefaultRoot(context)
     val defaultRootName = remember(defaultRoot) {
@@ -2936,6 +3030,32 @@ fun SettingsScreen(context: Context, themeModeState: MutableState<String>, onPic
                     Text("תיטען אוטומטית במצב מיון סינגלים, ומשמשת בתיוג לזיהוי אמנים קיימים", fontSize = 11.sp, color = colors.mutedText)
                 }
                 Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = colors.mutedText)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+        SectionHeader(Icons.Filled.FolderSpecial, "תיקייה לאמנים ללא תיקייה")
+        Spacer(modifier = Modifier.height(8.dp))
+        Surface(onClick = onPickFallbackDir, shape = RoundedCornerShape(16.dp), color = colors.cardBg, shadowElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
+            Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(colors.newChip), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.FolderSpecial, contentDescription = null, tint = Primary, modifier = Modifier.size(20.dp))
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        fallbackName ?: "לא נבחרה תיקייה",
+                        fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    Text("שירים של אמנים שאין להם תיקייה יישלחו לכאן, במקום ליצור תיקייה חדשה", fontSize = 11.sp, color = colors.mutedText)
+                }
+                if (fallbackName != null) {
+                    IconButton(onClick = onClearFallbackDir, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Filled.Close, contentDescription = "הסר", tint = colors.mutedText, modifier = Modifier.size(18.dp))
+                    }
+                } else {
+                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = colors.mutedText)
+                }
             }
         }
 
@@ -4118,7 +4238,10 @@ suspend fun scanSortFolder(
                         if (artist != null && letter != null) {
                             val placement = resolveArtistPlacement(context, rootTree, letter, artist)
                             val destDisplay = if (placement.placeDirectly) "$letter / $artist / $name" else "$letter / $artist / $SINGLES_WORD / $name"
-                            SortItem(file, name, artist, letter, destDisplay, placement.willCreateFolder, placement.placeDirectly, mutableStateOf(true))
+                            SortItem(
+                                file, name, artist, letter, destDisplay, placement.willCreateFolder, placement.placeDirectly,
+                                mutableStateOf(true), artistFolderMissing = placement.artistDir == null
+                            )
                         } else null
                     } else null
                     onProgress(processed.incrementAndGet(), total)
@@ -4150,7 +4273,7 @@ private suspend fun sumFileSizes(items: List<SortItem>): Long = coroutineScope {
     }.awaitAll().sum()
 }
 
-fun findDuplicateTargets(context: Context, rootUri: Uri, items: List<SortItem>): Set<Uri> {
+fun findDuplicateTargets(context: Context, rootUri: Uri, items: List<SortItem>, fallbackDir: DocumentFile? = null): Set<Uri> {
     val rootTree = DocumentFile.fromTreeUri(context, rootUri) ?: return emptySet()
     val dup = mutableSetOf<Uri>()
 
@@ -4159,7 +4282,8 @@ fun findDuplicateTargets(context: Context, rootUri: Uri, items: List<SortItem>):
     // ונמחק מהמקור, והפריט השני היה דורס אותו בשקט בזמן הביצוע - אובדן קובץ.
     val seenTargetKeys = mutableMapOf<String, MutableList<Uri>>()
     items.forEach { item ->
-        val key = "${item.letter}/${item.artist}/${item.placeDirectlyInArtistFolder}/${item.fileName}"
+        val key = if (fallbackDir != null && item.artistFolderMissing) "FALLBACK/${normalizeName(item.fileName).lowercase()}"
+        else "${item.letter}/${item.artist}/${item.placeDirectlyInArtistFolder}/${item.fileName}"
         seenTargetKeys.getOrPut(key) { mutableListOf() }.add(item.documentFile.uri)
     }
     seenTargetKeys.values.filter { it.size > 1 }.forEach { uris -> dup.addAll(uris) }
@@ -4187,6 +4311,10 @@ fun findDuplicateTargets(context: Context, rootUri: Uri, items: List<SortItem>):
     }
 
     items.forEach { item ->
+        if (fallbackDir != null && item.artistFolderMissing) {
+            if (childMap(fallbackDir)[nameKey(item.fileName)] != null) dup.add(item.documentFile.uri)
+            return@forEach
+        }
         if (!item.willCreateFolder) {
             val letterDir = cachedDir("L/${item.letter}") { childDir(rootTree, item.letter) }
             val artistDir = cachedDir("A/${item.letter}/${item.artist}") { childDir(letterDir, item.artist) }
@@ -4200,7 +4328,7 @@ fun findDuplicateTargets(context: Context, rootUri: Uri, items: List<SortItem>):
     return dup
 }
 
-fun performSort(context: Context, rootUri: Uri, items: List<SortItem>, onProgress: (Int, Int) -> Unit): SortRunResult {
+fun performSort(context: Context, rootUri: Uri, items: List<SortItem>, fallbackDir: DocumentFile?, onProgress: (Int, Int) -> Unit): SortRunResult {
     val rootTree = DocumentFile.fromTreeUri(context, rootUri)
         ?: return SortRunResult(0, items.map { FailureDetail(it.fileName, "לא ניתן לגשת לתיקיית האב") }, emptyList())
 
@@ -4216,8 +4344,13 @@ fun performSort(context: Context, rootUri: Uri, items: List<SortItem>, onProgres
     items.forEachIndexed { index, item ->
         onProgress(index + 1, total)
         try {
-            val targetKey = "${item.letter}/${item.artist}/${item.placeDirectlyInArtistFolder}"
+            val routed = fallbackDir != null && item.artistFolderMissing
+            val targetKey = if (routed) "FALLBACK" else "${item.letter}/${item.artist}/${item.placeDirectlyInArtistFolder}"
             val targetDir = targetDirCache[targetKey] ?: run {
+                if (fallbackDir != null && routed) {
+                    targetDirCache[targetKey] = fallbackDir
+                    return@run fallbackDir
+                }
                 val letterDir = rootTree.findChildByName(item.letter) ?: rootTree.createDirectory(item.letter)
                 val artistDir = letterDir?.findChildByName(item.artist) ?: letterDir?.createDirectory(item.artist)
                 val resolved = if (item.placeDirectlyInArtistFolder) {
