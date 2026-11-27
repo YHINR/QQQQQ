@@ -95,6 +95,7 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -161,6 +162,12 @@ private const val NOTIF_CHANNEL_ID = "batch_rename_channel"
 private const val BIG_BATCH_THRESHOLD = 20
 
 enum class AppMode { RENAME, SORT, TAG, SETTINGS, HISTORY }
+
+// מחזיק את משימת הסריקה הפעילה ומספר "דור" - ראה refreshSort.
+class ScanHandle {
+    var gen: Int = 0
+    var job: Job? = null
+}
 
 data class RenameItem(
     val documentFile: DocumentFile,
@@ -866,24 +873,51 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
         }
     }
 
+    // סריקת מיון: משימה אחת פעילה בכל רגע. סריקה חדשה מבטלת את הקודמת, ורק הסריקה
+    // האחרונה (לפי gen) רשאית לעדכן את המסך. בלי זה, סריקה שבוטלה באמצע (למשל כשתיקיית
+    // האב הקבועה נטענת בזמן שהסריקה כבר רצה) השאירה את המסך "תקוע על סריקה" לצמיתות.
+    val sortScan = remember { ScanHandle() }
+    fun refreshSort(folder: Uri, root: Uri, forceRefresh: Boolean, reportEmpty: Boolean = false) {
+        sortScan.job?.cancel()
+        val myGen = ++sortScan.gen
+        isScanningSort = true
+        sortProgress = 0 to 0
+        sortScan.job = scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    scanSortFolder(context, folder, root, forceRefresh, AppPrefs.getIgnoreList(context)) { done, total ->
+                        if (myGen == sortScan.gen) sortProgress = done to total
+                    }
+                }
+                if (myGen == sortScan.gen) {
+                    sortItems = result
+                    if (reportEmpty && result.isEmpty()) {
+                        sortStatusText = "לא נמצאו שירים עם התגית \"$SINGLES_WORD\" בתיקייה. ודא שהקבצים תויגו בשלב 1"
+                        sortStatusOk = false
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (myGen == sortScan.gen) {
+                    sortItems = emptyList()
+                    sortStatusText = "הסריקה נכשלה: ${e.message ?: "שגיאה לא ידועה"}"
+                    sortStatusOk = false
+                }
+            } finally {
+                if (myGen == sortScan.gen) isScanningSort = false
+            }
+        }
+    }
+
     // מריץ סריקה אוטומטית ברגע ששתי התיקיות (אב + מיון) נבחרו.
-    // בודקים isScanningSort כדי למנוע הרצה כפולה אם LaunchedEffect(mode) כבר
-    // הפעיל בו-זמנית סריקה מכיוון הכניסה למצב (למשל בכניסה דרך קיצור-דרך
-    // כשתיקיית אב ברירת המחדל נטענת באותו רגע).
     LaunchedEffect(sortRootUri, sortFolderUri) {
         val root = sortRootUri
         val folder = sortFolderUri
-        if (root != null && folder != null && !isScanningSort) {
+        if (root != null && folder != null) {
             sortStatusText = ""
             sortFailures = emptyList()
-            isScanningSort = true
-            sortProgress = 0 to 0
-            val result = withContext(Dispatchers.IO) {
-                scanSortFolder(context, folder, root, ignoreList = AppPrefs.getIgnoreList(context)) { done, total -> sortProgress = done to total }
-            }
-            sortItems = result
-            isScanningSort = false
-            if (result.isEmpty()) { sortStatusText = "לא נמצאו שירים עם התגית \"$SINGLES_WORD\""; sortStatusOk = false }
+            refreshSort(folder, root, false, reportEmpty = true)
         }
     }
 
@@ -897,18 +931,6 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
         }
     }
 
-    fun refreshSort(folder: Uri, root: Uri, forceRefresh: Boolean) {
-        if (isScanningSort) return
-        scope.launch {
-            isScanningSort = true
-            sortProgress = 0 to 0
-            sortItems = withContext(Dispatchers.IO) {
-                scanSortFolder(context, folder, root, forceRefresh, AppPrefs.getIgnoreList(context)) { done, total -> sortProgress = done to total }
-            }
-            isScanningSort = false
-        }
-    }
-
     // בכל כניסה חדשה למצב (למשל אחרי חזרה למסך הבית ושוב פנימה), מרעננים את
     // הרשימה מחדש - כדי למנוע מצב שבו רואים רשימה ישנה/לא מעודכנת אחרי פעולה.
     LaunchedEffect(mode) {
@@ -917,7 +939,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
         } else if (mode == AppMode.SORT && hasSortRoot && hasSortFolder) {
             val root = sortRootUri
             val folder = sortFolderUri
-            if (root != null && folder != null) refreshSort(folder, root, true)
+            if (root != null && folder != null) refreshSort(folder, root, true, reportEmpty = true)
         } else if (mode == AppMode.TAG && hasTagFolder) {
             tagFolderUri?.let { refreshTag(it) }
         }
@@ -988,7 +1010,8 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                 cancelProgressNotification(context)
                 renameFailures = result.failures
                 renameStatusOk = result.failures.isEmpty()
-                renameStatusText = "הושלם: ${result.successCount} הצליחו" + if (result.failures.isNotEmpty()) ", ${result.failures.size} נכשלו" else ""
+                renameStatusText = "הושלם: ${result.successCount} הצליחו" + (if (result.failures.isNotEmpty()) ", ${result.failures.size} נכשלו" else "") +
+                    (if (result.successCount > 0) " · השלב הבא: מיון סינגלים" else "")
 
                 if (result.successCount > 0) {
                     renameDone = true
@@ -998,7 +1021,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                             id = System.currentTimeMillis(),
                             summary = "שונו שמות ל-${result.successCount} קבצים",
                             actions = result.renameRecords.map { (newName, oldName) -> UndoAction.Rename(uri, newName, oldName) },
-                            onRefresh = { refreshRename(uri) }
+                            onRefresh = { renameDone = false; refreshRename(uri) }
                         )
                     }
                 }
@@ -1016,7 +1039,13 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                 )
                 postCompletionNotification(context, APP_NAME, "שינוי שמות הושלם: ${result.successCount} קבצים")
 
-                renameFolderUri?.let { refreshRename(it) }
+                if (result.successCount > 0) {
+                    // לא מציגים שוב את הרשימה: ההיפוך סימטרי, וסריקה חוזרת הייתה מציעה
+                    // להפוך את אותם קבצים בחזרה - וזה מבלבל. "סרוק שוב" זמין במסך.
+                    renameItems = emptyList()
+                } else {
+                    renameFolderUri?.let { refreshRename(it) }
+                }
             } finally {
                 cancelProgressNotification(context)
                 wl?.release()
@@ -1308,7 +1337,8 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                 cancelProgressNotification(context)
                 tagFailures = result.failures
                 tagStatusOk = result.failures.isEmpty()
-                tagStatusText = "הושלם: ${result.successCount} תויגו" + if (result.failures.isNotEmpty()) ", ${result.failures.size} נכשלו" else ""
+                tagStatusText = "הושלם: ${result.successCount} תויגו" + (if (result.failures.isNotEmpty()) ", ${result.failures.size} נכשלו" else "") +
+                    (if (result.successCount > 0) " · השלב הבא: שינוי שמות" else "")
 
                 if (result.successCount > 0) {
                     tagDone = true
@@ -1316,7 +1346,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                         id = System.currentTimeMillis(),
                         summary = "תויגו ${result.successCount} קבצים",
                         actions = result.records.map { UndoAction.Tag(folderUriForRun, it.fileName, it.oldFrames) },
-                        onRefresh = { refreshTag(folderUriForRun) }
+                        onRefresh = { tagDone = false; refreshTag(folderUriForRun) }
                     )
                 }
 
@@ -1616,6 +1646,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
 
                 // ---------- מצב שינוי שמות ----------
                 AppMode.RENAME -> {
+                    StepHeader(2, "הופך את סדר השם מ\"אמן - שיר\" ל\"שיר - אמן\". בסיום לוחצים \"המשך למיון סינגלים\".", tagDone, renameDone)
                     if (!hasRenameFolder) {
                         EmptyFolderPrompt(
                             icon = Icons.Filled.FolderOpen,
@@ -1649,6 +1680,20 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
 
                             when {
                                 filteredRename.isEmpty() && renameItems.isNotEmpty() -> EmptyState(Icons.Filled.SearchOff, "אין תוצאות לחיפוש")
+                                renameItems.isEmpty() && renameDone -> Column(
+                                    modifier = Modifier.fillMaxSize(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = SuccessColor, modifier = Modifier.size(52.dp))
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Text("שינוי השמות הושלם", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                    Text("השלב הבא: לחץ \"המשך למיון סינגלים\" למטה", fontSize = 12.sp, color = colors.mutedText)
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    TextButton(onClick = { renameFolderUri?.let { refreshRename(it) } }) {
+                                        Text("סרוק את התיקייה שוב", color = Primary, fontSize = 12.sp)
+                                    }
+                                }
                                 renameItems.isEmpty() -> EmptyState(Icons.Filled.SearchOff, "לא נמצאו קבצים תואמים")
                                 else -> LazyColumn(
                                     modifier = Modifier.weight(1f),
@@ -1664,6 +1709,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
 
                 // ---------- מצב מיון סינגלים ----------
                 AppMode.SORT -> {
+                    StepHeader(3, "ממיין לתיקיות (אות / אמן / סינגלים) לפי האלבום \"אמן $SINGLES_WORD\" שנכתב בשלב התיוג.", tagDone, renameDone)
                     if (!hasSortRoot || !hasSortFolder) {
                         if (!hasSortRoot) {
                             EmptyFolderPrompt(
@@ -1723,6 +1769,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
 
                 // ---------- מצב תיוג MP3 ----------
                 AppMode.TAG -> {
+                    StepHeader(1, "כותב תגיות (כותרת, אמן, אלבום \"אמן $SINGLES_WORD\", שנה) לפי שם הקובץ \"אמן - שיר\". בסיום לוחצים \"המשך לשינוי שמות\".", tagDone, renameDone)
                     if (!hasTagFolder) {
                         EmptyFolderPrompt(
                             icon = Icons.Filled.LocalOffer,
@@ -2725,6 +2772,48 @@ fun NameRow(label: String, name: String, isNew: Boolean, maxLines: Int = 2, font
     }
 }
 
+// סרגל שלבים: 1 תיוג > 2 שינוי שמות > 3 מיון, עם סימון השלב הנוכחי ושלבים שהושלמו,
+// ושורת הסבר קצרה על מה שהשלב הנוכחי עושה ומה עושים בסיומו.
+@Composable
+fun StepHeader(current: Int, help: String, tagDone: Boolean, renameDone: Boolean) {
+    val colors = LocalAppColors.current
+    val labels = listOf("תיוג", "שינוי שמות", "מיון")
+    val done = listOf(tagDone, renameDone, false)
+    Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            labels.forEachIndexed { i, label ->
+                val isCurrent = i + 1 == current
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (isCurrent) Primary else colors.newChip,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if (done[i] && !isCurrent) "✓" else "${i + 1}",
+                            fontSize = 12.sp, fontWeight = FontWeight.ExtraBold,
+                            color = if (isCurrent) Color.White else if (done[i]) SuccessColor else Primary
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            label, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                            color = if (isCurrent) Color.White else colors.mutedText
+                        )
+                    }
+                }
+                if (i < labels.lastIndex) {
+                    Icon(Icons.Filled.ChevronLeft, contentDescription = null, tint = colors.mutedText, modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text("שלב $current מתוך 3: $help", fontSize = 11.sp, color = colors.mutedText)
+    }
+}
+
 // כרטיס תיוג: שם הקובץ, שדות אמן/שיר הניתנים לעריכה, האלבום שייכתב, ותג אזהרה
 // כשהשם נראה כמו כמה אמנים (עם כפתור "זה אמן אחד" ששומר אותו ברשימת המאושרים).
 @Composable
@@ -2756,6 +2845,8 @@ fun TagCard(
                 EditableNameRow("שיר", item.title)
                 Spacer(modifier = Modifier.height(3.dp))
                 NameRow("אלבום", tagAlbumFor(normalizeName(artist)), true, maxLines = Int.MAX_VALUE, fontSize = 12.sp)
+                Spacer(modifier = Modifier.height(3.dp))
+                NameRow("שנה", tagYearNow(), true, maxLines = 1, fontSize = 12.sp)
                 if (reason != null) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Surface(shape = RoundedCornerShape(6.dp), color = colors.warnChip) {
