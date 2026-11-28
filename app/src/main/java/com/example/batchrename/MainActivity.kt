@@ -114,7 +114,7 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
 // ==================== פלטת צבעים (בהיר/כהה) ====================
-private val Primary = Color(0xFF6C5CE7)
+internal val Primary = Color(0xFF6C5CE7)
 private val PrimaryDark = Color(0xFF5646C7)
 private val Accent = Color(0xFF00CEC9)
 
@@ -157,8 +157,8 @@ val LocalAppColors = staticCompositionLocalOf { lightAppColors() }
 
 private val AUDIO_EXTENSIONS = setOf("mp3", "m4a", "aac", "wav", "flac", "ogg", "wma", "opus")
 internal const val SINGLES_WORD = "סינגלים"
-private const val APP_NAME = "החלף בקליק"
-private const val NOTIF_CHANNEL_ID = "batch_rename_channel"
+internal const val APP_NAME = "החלף בקליק"
+internal const val NOTIF_CHANNEL_ID = "batch_rename_channel"
 private const val BIG_BATCH_THRESHOLD = 20
 
 enum class AppMode { RENAME, SORT, TAG, SETTINGS, HISTORY }
@@ -186,8 +186,52 @@ data class SortItem(
     val placeDirectlyInArtistFolder: Boolean,
     val checked: MutableState<Boolean>,
     // true = אין בכלל תיקייה לאמן הזה (לא רק חסרה תיקיית "סינגלים" בתוכה)
-    val artistFolderMissing: Boolean = false
+    val artistFolderMissing: Boolean = false,
+    // יעד ידני לשיר הזה (null = לפי ברירת המחדל וההגדרות)
+    val route: MutableState<SortRoute?> = mutableStateOf(null)
 )
+
+// יעד ידני לשיר בודד במיון.
+sealed class SortRoute {
+    object Fallback : SortRoute()
+    object CreateNew : SortRoute()
+    data class Existing(val letter: String, val artist: String, val placeDirectly: Boolean) : SortRoute()
+}
+
+// הגדרות ניתוב לריצה: תיקיית ברירת המחדל (אם הוגדרה) והאם לשלוח אליה אוטומטית
+// שירים של אמנים בלי תיקייה.
+class SortRouting(val fallbackDir: DocumentFile?, val fallbackByDefault: Boolean)
+
+internal class ResolvedDest(val toFallback: Boolean, val letter: String, val artist: String, val placeDirectly: Boolean)
+
+internal fun resolveDest(item: SortItem, routing: SortRouting): ResolvedDest {
+    val r = item.route.value
+    val fb = routing.fallbackDir
+    return when {
+        r is SortRoute.Fallback && fb != null -> ResolvedDest(true, item.letter, item.artist, false)
+        r is SortRoute.Existing -> ResolvedDest(false, r.letter, r.artist, r.placeDirectly)
+        r == null && fb != null && routing.fallbackByDefault && item.artistFolderMissing ->
+            ResolvedDest(true, item.letter, item.artist, false)
+        else -> ResolvedDest(false, item.letter, item.artist, item.placeDirectlyInArtistFolder)
+    }
+}
+
+data class ArtistFolderRef(val letter: String, val artist: String)
+
+// רשימת כל תיקיות האמנים הקיימות (אות / אמן) לבחירה ידנית.
+fun listArtistFolders(context: Context, rootUri: Uri): List<ArtistFolderRef> {
+    val root = DocumentFile.fromTreeUri(context, rootUri) ?: return emptyList()
+    val out = ArrayList<ArtistFolderRef>()
+    try {
+        fastListChildren(context, root).filter { it.isDir && it.name.length <= 2 }.forEach { letter ->
+            val letterDoc = DocumentFile.fromTreeUri(
+                context, DocumentsContract.buildDocumentUriUsingTree(root.uri, letter.docId)
+            ) ?: return@forEach
+            fastListChildren(context, letterDoc).filter { it.isDir }.forEach { out.add(ArtistFolderRef(letter.name, it.name)) }
+        }
+    } catch (e: Exception) { }
+    return out.sortedBy { it.artist.lowercase() }
+}
 
 data class FailureDetail(val fileName: String, val reason: String)
 
@@ -199,7 +243,7 @@ data class MoveRecord(
 )
 
 data class RenameRunResult(val successCount: Int, val failures: List<FailureDetail>, val renameRecords: List<Pair<String, String>>)
-data class SortRunResult(val successCount: Int, val failures: List<FailureDetail>, val moveRecords: List<MoveRecord>)
+data class SortRunResult(val successCount: Int, val failures: List<FailureDetail>, val moveRecords: List<MoveRecord>, val stopped: Boolean = false)
 
 sealed class UndoAction {
     data class Rename(val folderUri: Uri, val newName: String, val oldName: String) : UndoAction()
@@ -597,7 +641,7 @@ fun postCompletionNotification(context: Context, title: String, text: String) {
 // התראת התקדמות חיה (progress bar) בזמן פעולה ארוכה ברקע - מזהה קבוע כדי
 // שכל עדכון יחליף את אותה התראה במקום ליצור חדשה בכל פעם, ומבוטלת במפורש
 // כשהפעולה מסתיימת (cancelProgressNotification) כדי לא להישאר תקועה על המסך.
-private const val NOTIF_PROGRESS_ID = 9001
+internal const val NOTIF_PROGRESS_ID = 9001
 
 fun postProgressNotification(context: Context, title: String, current: Int, max: Int) {
     if (AppForegroundState.isInForeground) return
@@ -683,8 +727,15 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
             try { DocumentFile.fromTreeUri(context, Uri.parse(raw))?.name } catch (e: Exception) { null } ?: "תיקיית אמנים ללא תיקייה"
         }
     }
-    // התיקייה שנקבעה לריצה הנוכחית (נקבעת ברגע האישור ונקראת בביצוע)
-    var pendingFallback by remember { mutableStateOf<DocumentFile?>(null) }
+    // הגדרות הניתוב שנקבעו לריצה הנוכחית (נקבעות ברגע האישור ונקראות בביצוע)
+    var pendingRouting by remember { mutableStateOf(SortRouting(null, false)) }
+    // דיאלוג בחירת יעד לשיר בודד + רשימת תיקיות האמנים הקיימות (נטענת בפתיחה)
+    var destDialogItem by remember { mutableStateOf<SortItem?>(null) }
+    var artistRefs by remember { mutableStateOf<List<ArtistFolderRef>?>(null) }
+    // עצירת פעולה: דגל ביטול שנבדק בין קבצים + מצבי הכפתור בדיאלוג ההתקדמות
+    val cancelFlag = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    var operationCanStop by remember { mutableStateOf(false) }
+    var operationStopping by remember { mutableStateOf(false) }
 
     // ---- מצב תיוג MP3 ----
     var tagFolderUri by remember { mutableStateOf<Uri?>(null) }
@@ -738,6 +789,16 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
 
     // ---- הרשאת התראות ----
     val notifPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    // ---- ייצוא ההיסטוריה לקובץ CSV ----
+    val historyExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) { exportHistoryCsv(context, uri) }
+                Toast.makeText(context, if (ok) "ההיסטוריה יוצאה לקובץ" else "הייצוא נכשל", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -1020,8 +1081,11 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
             var wl: PowerManager.WakeLock? = null
             try {
                 isOperationRunning = true
+                operationCanStop = false
+                operationStopping = false
                 operationTitle = "משנה שמות קבצים..."
                 operationProgress = 0 to items.size
+                OperationService.start(context, "משנה שמות קבצים...")
 
                 val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
                 wl = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BatchRename:rename")
@@ -1085,6 +1149,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                 }
             } finally {
                 cancelProgressNotification(context)
+                OperationService.stop(context)
                 wl?.release()
                 isOperationRunning = false
             }
@@ -1176,8 +1241,12 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
             var wl: PowerManager.WakeLock? = null
             try {
                 isOperationRunning = true
+                cancelFlag.set(false)
+                operationStopping = false
+                operationCanStop = true
                 operationTitle = "ממיין סינגלים..."
                 operationProgress = 0 to items.size
+                OperationService.start(context, "ממיין סינגלים...")
 
                 val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
                 wl = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BatchRename:sort")
@@ -1190,7 +1259,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                 }
                 val notifyStep = maxOf(1, items.size / 20)
                 val result = withContext(Dispatchers.IO) {
-                    performSort(context, root, items, pendingFallback) { done, total ->
+                    performSort(context, root, items, pendingRouting, { cancelFlag.get() }) { done, total ->
                         sortProgress = done to total
                         operationProgress = done to total
                         if (done == total || done % notifyStep == 0) {
@@ -1203,7 +1272,8 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                 cancelProgressNotification(context)
                 sortFailures = result.failures
                 sortStatusOk = result.failures.isEmpty()
-                sortStatusText = "הושלם: ${result.successCount} הועברו" + if (result.failures.isNotEmpty()) ", ${result.failures.size} נכשלו" else ""
+                sortStatusText = (if (result.stopped) "הופסק: ${result.successCount} הועברו מתוך ${items.size}" else "הושלם: ${result.successCount} הועברו") +
+                    if (result.failures.isNotEmpty()) ", ${result.failures.size} נכשלו" else ""
 
                 if (result.successCount > 0) {
                     undoBatch = UndoBatch(
@@ -1268,6 +1338,8 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                 refreshSort(folder, root, true)
             } finally {
                 cancelProgressNotification(context)
+                OperationService.stop(context)
+                operationCanStop = false
                 wl?.release()
                 isOperationRunning = false
             }
@@ -1324,15 +1396,18 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
     // הדיאלוג הראשון מוצג מיידית; כפילויות וגודל כולל מחושבים ברקע במקביל.
     fun startSortConfirmFlow(items: List<SortItem>, root: Uri, folder: Uri) {
         if (isOperationRunning || isPreparing) return
-        val fallback: DocumentFile? = if (useFallbackDir) {
-            fallbackDirUri?.let { raw -> try { DocumentFile.fromTreeUri(context, Uri.parse(raw)) } catch (e: Exception) { null } }
-        } else null
-        pendingFallback = fallback
-        val newFolders = items.filter { it.willCreateFolder && !(fallback != null && it.artistFolderMissing) }
+        // תיקיית ברירת המחדל נטענת תמיד כשהוגדרה (גם כשהשליחה האוטומטית כבויה) -
+        // כי אפשר לבחור אותה ידנית לשיר בודד.
+        val fallback: DocumentFile? = fallbackDirUri?.let { raw ->
+            try { DocumentFile.fromTreeUri(context, Uri.parse(raw)) } catch (e: Exception) { null }
+        }
+        val routing = SortRouting(fallback, useFallbackDir)
+        pendingRouting = routing
+        val newFolders = items.filter { it.willCreateFolder && it.route.value !is SortRoute.Existing && !resolveDest(it, routing).toFallback }
             .map { "${it.letter}/${it.artist}" }.distinct().size
         val prep: Deferred<SortPrep> = scope.async(Dispatchers.IO) {
             try {
-                SortPrep(findDuplicateTargets(context, root, items, fallback), sumFileSizes(items))
+                SortPrep(findDuplicateTargets(context, root, items, routing), sumFileSizes(items))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1360,8 +1435,12 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
             var wl: PowerManager.WakeLock? = null
             try {
                 isOperationRunning = true
+                cancelFlag.set(false)
+                operationStopping = false
+                operationCanStop = true
                 operationTitle = "מתייג קבצים..."
                 operationProgress = 0 to items.size
+                OperationService.start(context, "מתייג קבצים...")
 
                 val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
                 wl = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BatchRename:tag")
@@ -1369,7 +1448,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
 
                 val notifyStep = maxOf(1, items.size / 20)
                 val result = withContext(Dispatchers.IO) {
-                    performTag(context, items) { done, total ->
+                    performTag(context, items, { cancelFlag.get() }) { done, total ->
                         operationProgress = done to total
                         if (done == total || done % notifyStep == 0) {
                             postProgressNotification(context, "מתייג קבצים...", done, total)
@@ -1379,7 +1458,8 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                 cancelProgressNotification(context)
                 tagFailures = result.failures
                 tagStatusOk = result.failures.isEmpty()
-                tagStatusText = "הושלם: ${result.successCount} תויגו" + if (result.failures.isNotEmpty()) ", ${result.failures.size} נכשלו" else ""
+                tagStatusText = (if (result.stopped) "הופסק: ${result.successCount} תויגו מתוך ${items.size}" else "הושלם: ${result.successCount} תויגו") +
+                    if (result.failures.isNotEmpty()) ", ${result.failures.size} נכשלו" else ""
 
                 if (result.successCount > 0) {
                     tagDone = true
@@ -1410,6 +1490,8 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                 refreshTag(folderUriForRun)
             } finally {
                 cancelProgressNotification(context)
+                OperationService.stop(context)
+                operationCanStop = false
                 wl?.release()
                 isOperationRunning = false
             }
@@ -1551,6 +1633,9 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                         }
                         if (historyHasItems) {
                             HeaderIconButton(Icons.Filled.Search, "חיפוש בהיסטוריה") { searchExpanded = !searchExpanded }
+                            HeaderIconButton(Icons.Filled.FileDownload, "ייצוא היסטוריה") {
+                                historyExportLauncher.launch("היסטוריה_" + java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()) + ".csv")
+                            }
                             HeaderIconButton(Icons.Filled.DeleteSweep, "נקה היסטוריה") { showHistoryClearConfirm = true }
                         }
                         if (mode == AppMode.RENAME && hasRenameFolder) {
@@ -1805,7 +1890,17 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                                     if (songs.size > 1) {
                                         item { GroupHeader(artist, songs.size) }
                                     }
-                                    items(songs) { item -> SortCard(item, haptics, if (useFallbackDir) fallbackName else null) }
+                                    items(songs) { item ->
+                                        SortCard(item, haptics, fallbackName, useFallbackDir) {
+                                            destDialogItem = item
+                                            artistRefs = null
+                                            scope.launch {
+                                                artistRefs = withContext(Dispatchers.IO) {
+                                                    sortRootUri?.let { listArtistFolders(context, it) } ?: emptyList()
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2097,7 +2192,33 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
     // ---------- דיאלוג "פעולה מתבצעת" - חוסם את כל המסך כל עוד שינוי שמות
     // או מיון רצים בפועל, כדי שלא ניתן יהיה להתחיל פעולה נוספת במקביל ----
     if (isOperationRunning || isPreparing) {
-        OperationProgressDialog(title = operationTitle, progress = operationProgress)
+        val onStopClick: () -> Unit = { operationStopping = true; cancelFlag.set(true) }
+        OperationProgressDialog(
+            title = operationTitle, progress = operationProgress,
+            onStop = if (operationCanStop && isOperationRunning) onStopClick else null,
+            stopping = operationStopping
+        )
+    }
+
+    // ---------- דיאלוג בחירת יעד לשיר בודד במיון ----------
+    destDialogItem?.let { target ->
+        SortDestDialog(
+            item = target, fallbackName = fallbackName, folders = artistRefs,
+            onPick = { route -> target.route.value = route; destDialogItem = null },
+            onPickExisting = { ref ->
+                destDialogItem = null
+                scope.launch {
+                    val placeDirectly = withContext(Dispatchers.IO) {
+                        val rootTree = sortRootUri?.let { DocumentFile.fromTreeUri(context, it) }
+                        if (rootTree != null) {
+                            try { resolveArtistPlacement(context, rootTree, ref.letter, ref.artist).placeDirectly } catch (e: Exception) { false }
+                        } else false
+                    }
+                    target.route.value = SortRoute.Existing(ref.letter, ref.artist, placeDirectly)
+                }
+            },
+            onDismiss = { destDialogItem = null }
+        )
     }
 }
 
@@ -2356,7 +2477,7 @@ fun EmptyFoldersDialog(folders: List<DocumentFile>, onDismiss: () -> Unit, onCon
 // דיאלוג "פעולה מתבצעת" - לא ניתן לסגירה (לא בלחיצה מחוץ לו, ולא בכפתור
 // חזרה), כדי לחסום לגמרי כל אפשרות להתחיל פעולה נוספת עד שהנוכחית מסתיימת.
 @Composable
-fun OperationProgressDialog(title: String, progress: Pair<Int, Int>) {
+fun OperationProgressDialog(title: String, progress: Pair<Int, Int>, onStop: (() -> Unit)? = null, stopping: Boolean = false) {
     val colors = LocalAppColors.current
     val (done, total) = progress
     val fraction = if (total > 0) done.toFloat() / total.toFloat() else 0f
@@ -2396,10 +2517,19 @@ fun OperationProgressDialog(title: String, progress: Pair<Int, Int>) {
                     color = Primary, trackColor = colors.newChip
                 )
                 Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    "אנא המתן עד לסיום - לא ניתן להתחיל פעולה נוספת בינתיים",
-                    fontSize = 11.sp, color = colors.mutedText, textAlign = TextAlign.Center
-                )
+                if (onStop != null) {
+                    TextButton(onClick = onStop, enabled = !stopping) {
+                        Text(
+                            if (stopping) "עוצר אחרי הקובץ הנוכחי..." else "עצור",
+                            color = if (stopping) colors.mutedText else Primary, fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else {
+                    Text(
+                        "אנא המתן עד לסיום - לא ניתן להתחיל פעולה נוספת בינתיים",
+                        fontSize = 11.sp, color = colors.mutedText, textAlign = TextAlign.Center
+                    )
+                }
             }
         }
     }
@@ -2783,29 +2913,51 @@ fun FileRenameCard(item: RenameItem, haptics: androidx.compose.ui.hapticfeedback
 }
 
 @Composable
-fun SortCard(item: SortItem, haptics: androidx.compose.ui.hapticfeedback.HapticFeedback, fallbackName: String? = null) {
+fun SortCard(
+    item: SortItem,
+    haptics: androidx.compose.ui.hapticfeedback.HapticFeedback,
+    fallbackName: String?,
+    fallbackByDefault: Boolean,
+    onChangeDest: () -> Unit
+) {
     val colors = LocalAppColors.current
-    // אמן בלי תיקייה + הוגדרה תיקיית ברירת מחדל: הקובץ יישלח אליה (ללא יצירת תיקייה חדשה)
-    val routed = fallbackName != null && item.artistFolderMissing
+    val route = item.route.value
+    val manual = route != null
+    // יעד "תיקיית ברירת מחדל": נבחר ידנית, או אוטומטית לאמן בלי תיקייה כשהמתג דלוק
+    val toFallback = fallbackName != null &&
+        (route is SortRoute.Fallback || (route == null && fallbackByDefault && item.artistFolderMissing))
+    val existing = route as? SortRoute.Existing
+    val destText = when {
+        toFallback -> "$fallbackName / ${item.fileName}"
+        existing != null -> "${existing.letter} / ${existing.artist} / " + (if (existing.placeDirectly) "" else "$SINGLES_WORD / ") + item.fileName
+        else -> item.destDisplay
+    }
     Surface(
         onClick = { item.checked.value = !item.checked.value; haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
         shape = RoundedCornerShape(16.dp), color = colors.cardBg, shadowElevation = 1.dp,
         modifier = Modifier.fillMaxWidth().animateContentSize()
     ) {
-        Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = item.checked.value, onCheckedChange = null, colors = CheckboxDefaults.colors(checkedColor = Primary, uncheckedColor = colors.mutedText, checkmarkColor = Color.White))
             Spacer(modifier = Modifier.width(4.dp))
             Column(modifier = Modifier.weight(1f)) {
                 NameRow("קובץ", item.fileName, false)
                 Spacer(modifier = Modifier.height(3.dp))
-                NameRow("יעד", if (routed) "$fallbackName / ${item.fileName}" else item.destDisplay, true, maxLines = Int.MAX_VALUE, fontSize = 12.sp)
-                if (routed) {
+                NameRow("יעד", destText, true, maxLines = Int.MAX_VALUE, fontSize = 12.sp)
+                if (toFallback || existing != null) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Surface(shape = RoundedCornerShape(6.dp), color = colors.newChip) {
                         Row(modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Filled.FolderSpecial, contentDescription = null, tint = Primary, modifier = Modifier.size(12.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("אין תיקיית אמן - יישלח ל-$fallbackName", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Primary)
+                            Text(
+                                when {
+                                    toFallback && manual -> "נבחר ידנית: יישלח ל-$fallbackName"
+                                    toFallback -> "אין תיקיית אמן - יישלח ל-$fallbackName"
+                                    else -> "נבחר ידנית: אמן קיים"
+                                },
+                                fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Primary
+                            )
                         }
                     }
                 } else if (item.willCreateFolder) {
@@ -2819,6 +2971,91 @@ fun SortCard(item: SortItem, haptics: androidx.compose.ui.hapticfeedback.HapticF
                     }
                 }
             }
+            IconButton(onClick = onChangeDest, modifier = Modifier.size(40.dp)) {
+                Icon(Icons.Filled.Edit, contentDescription = "שנה יעד", tint = if (manual) Primary else colors.mutedText, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+// דיאלוג בחירת יעד לשיר בודד: ברירת מחדל / תיקיית ברירת המחדל / תיקייה חדשה / אמן קיים (עם חיפוש).
+@Composable
+fun SortDestDialog(
+    item: SortItem,
+    fallbackName: String?,
+    folders: List<ArtistFolderRef>?,
+    onPick: (SortRoute?) -> Unit,
+    onPickExisting: (ArtistFolderRef) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalAppColors.current
+    var query by remember { mutableStateOf("") }
+    val current = item.route.value
+    val filtered = remember(folders, query) {
+        val q = query.trim()
+        (folders ?: emptyList()).filter { q.isEmpty() || it.artist.contains(q, ignoreCase = true) }.take(80)
+    }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(shape = RoundedCornerShape(24.dp), color = colors.cardBg, shadowElevation = 8.dp) {
+            Column(modifier = Modifier.padding(18.dp).fillMaxWidth()) {
+                Text("יעד לשיר", fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
+                Text(item.fileName, fontSize = 12.sp, color = colors.mutedText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(modifier = Modifier.height(10.dp))
+                DestOptionRow(Icons.Filled.Refresh, "לפי ההגדרות", "ברירת המחדל לשיר הזה", current == null) { onPick(null) }
+                if (fallbackName != null) {
+                    DestOptionRow(Icons.Filled.FolderSpecial, "שלח ל-$fallbackName", null, current is SortRoute.Fallback) { onPick(SortRoute.Fallback) }
+                }
+                if (item.artistFolderMissing) {
+                    DestOptionRow(Icons.Filled.CreateNewFolder, "צור תיקייה חדשה לאמן", item.artist, current is SortRoute.CreateNew) { onPick(SortRoute.CreateNew) }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = query, onValueChange = { query = it }, singleLine = true,
+                    placeholder = { Text("חפש אמן קיים...", fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                if (folders == null) {
+                    Row(modifier = Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text("טוען תיקיות אמנים...", fontSize = 12.sp, color = colors.mutedText)
+                    }
+                } else if (filtered.isEmpty()) {
+                    Text("לא נמצאו תיקיות אמנים", fontSize = 12.sp, color = colors.mutedText, modifier = Modifier.padding(12.dp))
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 240.dp)) {
+                        items(filtered) { ref ->
+                            val selected = current is SortRoute.Existing && current.letter == ref.letter && current.artist == ref.artist
+                            DestOptionRow(Icons.Filled.Folder, ref.artist, ref.letter, selected) { onPickExisting(ref) }
+                        }
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) { Text("סגור") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DestOptionRow(icon: ImageVector, label: String, sub: String?, selected: Boolean, onClick: () -> Unit) {
+    val colors = LocalAppColors.current
+    Surface(
+        onClick = onClick, shape = RoundedCornerShape(12.dp),
+        color = if (selected) colors.newChip else Color.Transparent,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = null, tint = Primary, modifier = Modifier.size(20.dp))
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(label, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (sub != null) Text(sub, fontSize = 11.sp, color = colors.mutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (selected) Icon(Icons.Filled.Check, contentDescription = null, tint = Primary, modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -4019,13 +4256,18 @@ fun findRenameDuplicateTargets(context: Context, folderUri: Uri, items: List<Ren
     val tree = DocumentFile.fromTreeUri(context, folderUri) ?: return emptySet()
     val dup = mutableSetOf<Uri>()
 
-    val byNewName = items.groupBy { it.newName }
+    // השוואה אחידה (בלי רגישות לרישיות וברווחים מיותרים) - כמו בבדיקת הקיום בפועל.
+    fun key(name: String) = normalizeName(name).lowercase()
+
+    val byNewName = items.groupBy { key(it.newName) }
     byNewName.values.filter { it.size > 1 }.forEach { group -> dup.addAll(group.map { it.documentFile.uri }) }
 
-    val batchOldNames = items.map { it.oldName }.toSet()
-    val existingNames = fastListChildren(context, tree).map { it.name }.toSet()
+    val batchOldNames = items.map { key(it.oldName) }.toSet()
+    val existingNames = fastListChildren(context, tree).map { key(it.name) }.toSet()
     items.forEach { item ->
-        if (item.newName in existingNames && item.newName !in batchOldNames) {
+        val k = key(item.newName)
+        // שינוי שם שמשנה רק רישיות של אותו קובץ עצמו אינו כפילות.
+        if (k in existingNames && k !in batchOldNames && k != key(item.oldName)) {
             dup.add(item.documentFile.uri)
         }
     }
@@ -4045,6 +4287,7 @@ fun performRename(context: Context, folderUri: Uri, items: List<RenameItem>, onP
     // המעורבים או לסדר ביניהם - מעבירים קודם את כולם לשם זמני ייחודי, ורק
     // אחר כך לשם הסופי. כך אף שניים לא "נלחמים" על אותו שם בשום שלב.
     val oldNames = items.map { it.oldName }.toSet()
+    val batchOldKeys = items.map { normalizeName(it.oldName).lowercase() }.toSet()
     val needsTwoPhase = items.any { it.newName in oldNames }
     if (needsTwoPhase) {
         items.forEachIndexed { index, item ->
@@ -4063,9 +4306,25 @@ fun performRename(context: Context, folderUri: Uri, items: List<RenameItem>, onP
             // אישר לדרוס אותו בדיאלוג הכפילויות (אחרת הפריט הזה היה מסונן
             // החוצה לפני שהגענו לכאן), אז מוחקים אותו לפני השינוי - כדי ש-
             // renameTo לא ייכשל או יתנהג בצורה לא צפויה מול ספק SAF כזה או אחר.
+            // בטיחות: נמחק אך ורק קובץ ששמו זהה בדיוק לשם היעד, ושאינו חלק מהבאטץ'
+            // עצמו. קובץ ב"שם דומה" (רישיות/רווחים שונים) או פריט מהבאטץ שהשינוי
+            // הזמני שלו נכשל - לא נמחקים בשקט; הפריט נכשל עם הודעה, והנתונים נשארים.
             val conflicting = tree?.findChildByName(item.newName)
             if (conflicting != null && conflicting.uri != item.documentFile.uri) {
-                conflicting.delete()
+                val conflictName = conflicting.name ?: ""
+                val keyName = normalizeName(conflictName).lowercase()
+                if (conflictName != item.newName) {
+                    failures.add(FailureDetail(item.oldName, "קיים קובץ בשם דומה: $conflictName"))
+                    return@forEachIndexed
+                }
+                if (keyName in batchOldKeys) {
+                    failures.add(FailureDetail(item.oldName, "היעד תפוס בקובץ אחר מהקבוצה הנוכחית"))
+                    return@forEachIndexed
+                }
+                if (!conflicting.delete()) {
+                    failures.add(FailureDetail(item.oldName, "לא ניתן להחליף את הקובץ הקיים"))
+                    return@forEachIndexed
+                }
             }
 
             if (item.documentFile.renameTo(item.newName)) {
@@ -4273,7 +4532,7 @@ private suspend fun sumFileSizes(items: List<SortItem>): Long = coroutineScope {
     }.awaitAll().sum()
 }
 
-fun findDuplicateTargets(context: Context, rootUri: Uri, items: List<SortItem>, fallbackDir: DocumentFile? = null): Set<Uri> {
+fun findDuplicateTargets(context: Context, rootUri: Uri, items: List<SortItem>, routing: SortRouting): Set<Uri> {
     val rootTree = DocumentFile.fromTreeUri(context, rootUri) ?: return emptySet()
     val dup = mutableSetOf<Uri>()
 
@@ -4282,8 +4541,9 @@ fun findDuplicateTargets(context: Context, rootUri: Uri, items: List<SortItem>, 
     // ונמחק מהמקור, והפריט השני היה דורס אותו בשקט בזמן הביצוע - אובדן קובץ.
     val seenTargetKeys = mutableMapOf<String, MutableList<Uri>>()
     items.forEach { item ->
-        val key = if (fallbackDir != null && item.artistFolderMissing) "FALLBACK/${normalizeName(item.fileName).lowercase()}"
-        else "${item.letter}/${item.artist}/${item.placeDirectlyInArtistFolder}/${item.fileName}"
+        val d = resolveDest(item, routing)
+        val key = if (d.toFallback) "FALLBACK/${normalizeName(item.fileName).lowercase()}"
+        else "${normalizeName(d.letter).lowercase()}/${normalizeName(d.artist).lowercase()}/${d.placeDirectly}/${normalizeName(item.fileName).lowercase()}"
         seenTargetKeys.getOrPut(key) { mutableListOf() }.add(item.documentFile.uri)
     }
     seenTargetKeys.values.filter { it.size > 1 }.forEach { uris -> dup.addAll(uris) }
@@ -4311,24 +4571,27 @@ fun findDuplicateTargets(context: Context, rootUri: Uri, items: List<SortItem>, 
     }
 
     items.forEach { item ->
-        if (fallbackDir != null && item.artistFolderMissing) {
-            if (childMap(fallbackDir)[nameKey(item.fileName)] != null) dup.add(item.documentFile.uri)
+        val d = resolveDest(item, routing)
+        if (d.toFallback) {
+            val fb = routing.fallbackDir ?: return@forEach
+            if (childMap(fb)[nameKey(item.fileName)] != null) dup.add(item.documentFile.uri)
             return@forEach
         }
-        if (!item.willCreateFolder) {
-            val letterDir = cachedDir("L/${item.letter}") { childDir(rootTree, item.letter) }
-            val artistDir = cachedDir("A/${item.letter}/${item.artist}") { childDir(letterDir, item.artist) }
-            val targetDir = if (item.placeDirectlyInArtistFolder) artistDir
-            else cachedDir("S/${item.letter}/${item.artist}") { childDir(artistDir, SINGLES_WORD) }
-            if (targetDir != null && childMap(targetDir)[nameKey(item.fileName)] != null) {
-                dup.add(item.documentFile.uri)
-            }
+        val letterDir = cachedDir("L/${d.letter}") { childDir(rootTree, d.letter) }
+        val artistDir = cachedDir("A/${d.letter}/${d.artist}") { childDir(letterDir, d.artist) }
+        val targetDir = if (d.placeDirectly) artistDir
+        else cachedDir("S/${d.letter}/${d.artist}") { childDir(artistDir, SINGLES_WORD) }
+        if (targetDir != null && childMap(targetDir)[nameKey(item.fileName)] != null) {
+            dup.add(item.documentFile.uri)
         }
     }
     return dup
 }
 
-fun performSort(context: Context, rootUri: Uri, items: List<SortItem>, fallbackDir: DocumentFile?, onProgress: (Int, Int) -> Unit): SortRunResult {
+fun performSort(
+    context: Context, rootUri: Uri, items: List<SortItem>, routing: SortRouting,
+    shouldCancel: () -> Boolean = { false }, onProgress: (Int, Int) -> Unit
+): SortRunResult {
     val rootTree = DocumentFile.fromTreeUri(context, rootUri)
         ?: return SortRunResult(0, items.map { FailureDetail(it.fileName, "לא ניתן לגשת לתיקיית האב") }, emptyList())
 
@@ -4341,19 +4604,23 @@ fun performSort(context: Context, rootUri: Uri, items: List<SortItem>, fallbackD
     // ולא יוצר את אותן תיקיות מחדש בכל קובץ.
     val targetDirCache = HashMap<String, DocumentFile>()
 
+    var stopped = false
     items.forEachIndexed { index, item ->
+        if (stopped) return@forEachIndexed
+        if (shouldCancel()) { stopped = true; return@forEachIndexed }
         onProgress(index + 1, total)
         try {
-            val routed = fallbackDir != null && item.artistFolderMissing
-            val targetKey = if (routed) "FALLBACK" else "${item.letter}/${item.artist}/${item.placeDirectlyInArtistFolder}"
+            val d = resolveDest(item, routing)
+            val fallbackDir = routing.fallbackDir
+            val targetKey = if (d.toFallback) "FALLBACK" else "${d.letter}/${d.artist}/${d.placeDirectly}"
             val targetDir = targetDirCache[targetKey] ?: run {
-                if (fallbackDir != null && routed) {
+                if (d.toFallback && fallbackDir != null) {
                     targetDirCache[targetKey] = fallbackDir
                     return@run fallbackDir
                 }
-                val letterDir = rootTree.findChildByName(item.letter) ?: rootTree.createDirectory(item.letter)
-                val artistDir = letterDir?.findChildByName(item.artist) ?: letterDir?.createDirectory(item.artist)
-                val resolved = if (item.placeDirectlyInArtistFolder) {
+                val letterDir = rootTree.findChildByName(d.letter) ?: rootTree.createDirectory(d.letter)
+                val artistDir = letterDir?.findChildByName(d.artist) ?: letterDir?.createDirectory(d.artist)
+                val resolved = if (d.placeDirectly) {
                     artistDir
                 } else {
                     artistDir?.findChildByName(SINGLES_WORD) ?: artistDir?.createDirectory(SINGLES_WORD)
@@ -4369,7 +4636,21 @@ fun performSort(context: Context, rootUri: Uri, items: List<SortItem>, fallbackD
 
             val mime = guessAudioMime(item.fileName)
             val existingAtTarget = targetDir.findChildByName(item.fileName)
-            val newFile = existingAtTarget ?: targetDir.createFile(mime, item.fileName)
+            if (existingAtTarget != null && existingAtTarget.uri == item.documentFile.uri) {
+                failures.add(FailureDetail(item.fileName, "הקובץ כבר נמצא ביעד"))
+                return@forEachIndexed
+            }
+
+            // בטיחות: אם כבר יש קובץ ביעד, לא כותבים עליו ישירות (פתיחה לכתיבה
+            // מקצרת אותו מיד). כותבים לקובץ זמני באותה תיקייה, מאמתים, ורק אז
+            // מחליפים. אם משהו נכשל - הקובץ הישן נשאר שלם.
+            val writeName = if (existingAtTarget != null) {
+                val base = item.fileName.substringBeforeLast('.', item.fileName)
+                val ext = item.fileName.substringAfterLast('.', "")
+                "$base.part" + if (ext.isNotEmpty()) ".$ext" else ""
+            } else item.fileName
+            targetDir.findChildByName(writeName)?.takeIf { existingAtTarget != null }?.delete()
+            val newFile = targetDir.createFile(mime, writeName)
 
             if (newFile == null) {
                 failures.add(FailureDetail(item.fileName, "יצירת קובץ היעד נכשלה"))
@@ -4378,35 +4659,39 @@ fun performSort(context: Context, rootUri: Uri, items: List<SortItem>, fallbackD
 
             val input = context.contentResolver.openInputStream(item.documentFile.uri)
             if (input == null) {
+                newFile.delete()
                 failures.add(FailureDetail(item.fileName, "לא ניתן לקרוא את קובץ המקור"))
                 return@forEachIndexed
             }
             val output = context.contentResolver.openOutputStream(newFile.uri)
             if (output == null) {
                 input.close()
+                newFile.delete()
                 failures.add(FailureDetail(item.fileName, "לא ניתן לכתוב לקובץ היעד"))
                 return@forEachIndexed
             }
             val bytesCopied = input.use { inp -> output.use { out -> inp.copyTo(out) } }
 
-            // בדיקת תקינות: משווים את כמות הבתים שבאמת הועתקו (לא את המטא-דאטה
-            // של גודל המקור - חלק מספקי ה-SAF מדווחים עליו כ-0 גם כשהקובץ לא
-            // ריק, מה שהיה גורם לבדיקה הישנה להתעלם ממנו לגמרי) מול גודל קובץ
-            // היעד בפועל - כך גם קובץ מקור ריק באמת מאומת כראוי.
+            // בדיקת תקינות: משווים את כמות הבתים שבאמת הועתקו מול גודל קובץ
+            // היעד בפועל (גודל המקור מה-SAF לא אמין - חלק מהספקים מדווחים 0).
             val destLength = newFile.length()
             if (destLength != bytesCopied) {
-                // מוחקים את הקובץ החלקי/פגום שנוצר ביעד - לא רוצים להשאיר שם קובץ
-                // קטוע בשם הנכון שעלול להיראות כאילו ההעברה הצליחה. אם זו הייתה
-                // דריסה של קובץ שכבר היה שם, הוא כבר נפגע ב-openOutputStream (שמקצר
-                // את הקובץ בפתיחה) - אי אפשר לשחזר אותו, אבל לפחות מודיעים על כך בבירור.
                 newFile.delete()
-                val msg = if (existingAtTarget != null) {
-                    "אימות תקינות נכשל - ההעתקה נקטעה (קובץ קיים ביעד נדרס ונפגע)"
-                } else {
-                    "אימות תקינות נכשל - הגדלים אינם תואמים"
-                }
-                failures.add(FailureDetail(item.fileName, msg))
+                failures.add(FailureDetail(item.fileName, "אימות תקינות נכשל - הגדלים אינם תואמים (המקור לא נפגע)"))
                 return@forEachIndexed
+            }
+
+            // ההעתקה אומתה: מחליפים את הקובץ הישן (אם היה) בזמני.
+            if (existingAtTarget != null) {
+                if (!existingAtTarget.delete()) {
+                    newFile.delete()
+                    failures.add(FailureDetail(item.fileName, "לא ניתן להחליף את הקובץ הקיים ביעד (לא שונה)"))
+                    return@forEachIndexed
+                }
+                if (!newFile.renameTo(item.fileName)) {
+                    failures.add(FailureDetail(item.fileName, "הקובץ הישן הוחלף אך שינוי השם הסופי נכשל; ההעתקה נשמרה בשם $writeName והמקור לא נמחק"))
+                    return@forEachIndexed
+                }
             }
 
             val originalParent = item.documentFile.parentFile
@@ -4420,7 +4705,48 @@ fun performSort(context: Context, rootUri: Uri, items: List<SortItem>, fallbackD
         }
     }
 
-    return SortRunResult(success, failures, records)
+    return SortRunResult(success, failures, records, stopped)
+}
+
+// ==================== ייצוא היסטוריה ====================
+
+private fun csvCell(raw: String): String {
+    // תא שמתחיל בתו נוסחה מקבל גרש מוביל, כדי שגיליון אלקטרוני לא יפרש אותו כנוסחה.
+    val safe = if (raw.isNotEmpty() && raw[0] in "=+@\t") "'$raw" else raw
+    return if (safe.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) "\"" + safe.replace("\"", "\"\"") + "\"" else safe
+}
+
+// כותב את כל ההיסטוריה ל-CSV בקידוד UTF-8 עם BOM (כדי שאקסל יציג עברית נכון).
+fun exportHistoryCsv(context: Context, uri: Uri): Boolean {
+    return try {
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+        val sb = StringBuilder()
+        sb.append("תאריך,סוג,קובץ,מקור / לפני,יעד / אחרי,שוחזר\r\n")
+        AppPrefs.getHistory(context).forEach { entry ->
+            val date = fmt.format(java.util.Date(entry.timestamp))
+            val type = when (entry.type) {
+                "rename" -> "שינוי שמות"
+                "sort" -> "מיון"
+                "tag" -> "תיוג"
+                else -> entry.type
+            }
+            if (entry.details.isEmpty()) {
+                sb.append(listOf(date, type, "", "", "(ללא פירוט: ${entry.count} הצליחו, ${entry.failedCount} נכשלו)", "").joinToString(",") { csvCell(it) }).append("\r\n")
+            } else {
+                entry.details.forEach { d ->
+                    val file = d.fileName ?: d.displayFrom
+                    val from = if (d.kind == "move") (d.originalName ?: d.displayFrom) else d.displayFrom
+                    sb.append(listOf(date, type, file, from, d.displayTo, if (d.restored) "כן" else "לא").joinToString(",") { csvCell(it) }).append("\r\n")
+                }
+            }
+        }
+        context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+            out.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
+            out.write(sb.toString().toByteArray(Charsets.UTF_8))
+        } != null
+    } catch (e: Exception) {
+        false
+    }
 }
 
 // ==================== ביטול פעולה (Undo) ====================

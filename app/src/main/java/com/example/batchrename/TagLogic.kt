@@ -51,7 +51,7 @@ data class TagItem(
 // oldFrames = הפריימים הישנים (כותרת/אמן/אלבום/אמן אלבום) בצורה מסודרת - מה שנדרש לביטול מדויק.
 data class TagRecord(val fileName: String, val oldFrames: String, val displayTo: String)
 
-data class TagRunResult(val successCount: Int, val failures: List<FailureDetail>, val records: List<TagRecord>)
+data class TagRunResult(val successCount: Int, val failures: List<FailureDetail>, val records: List<TagRecord>, val stopped: Boolean = false)
 
 data class TagScanResult(val items: List<TagItem>, val alreadyTagged: Int)
 
@@ -213,7 +213,7 @@ fun deserializeFrames(s: String): List<Id3TagEditor.Frame> =
         }
     }.toList()
 
-fun performTag(context: Context, items: List<TagItem>, onProgress: (Int, Int) -> Unit): TagRunResult {
+fun performTag(context: Context, items: List<TagItem>, shouldCancel: () -> Boolean = { false }, onProgress: (Int, Int) -> Unit): TagRunResult {
     var success = 0
     val failures = mutableListOf<FailureDetail>()
     val records = mutableListOf<TagRecord>()
@@ -221,7 +221,10 @@ fun performTag(context: Context, items: List<TagItem>, onProgress: (Int, Int) ->
 
     cleanStaleTagTemp(context)
 
+    var stopped = false
     items.forEachIndexed { index, item ->
+        if (stopped) return@forEachIndexed
+        if (shouldCancel()) { stopped = true; return@forEachIndexed }
         onProgress(index + 1, total)
         val artist = normalizeName(item.artist.value)
         val title = normalizeName(item.title.value)
@@ -255,7 +258,7 @@ fun performTag(context: Context, items: List<TagItem>, onProgress: (Int, Int) ->
             failures.add(FailureDetail(item.fileName, error))
         }
     }
-    return TagRunResult(success, failures, records)
+    return TagRunResult(success, failures, records, stopped)
 }
 
 // מחזיר את התגיות הקודמות של הקובץ (חמשת הפריימים שהוחלפו, כולל השנה). אם לא היו - הם פשוט מוסרים,
