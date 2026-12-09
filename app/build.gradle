@@ -11,8 +11,20 @@ android {
         applicationId "com.example.batchrename"
         minSdk 26
         targetSdk 34
-        versionCode 1
+        // עולה בכל בנייה ב-GitHub, כדי שההתקנה תמיד תיחשב עדכון
+        versionCode (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger()
         versionName "1.0"
+    }
+
+    // מפתח חתימה קבוע (נשמר בריפו) - כך כל APK שנבנה ב-GitHub חתום באותו מפתח
+    // ואפשר להתקין מעל הגרסה הקודמת בלי להסיר אותה.
+    signingConfigs {
+        debug {
+            storeFile file('debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
     }
 
     buildFeatures {
