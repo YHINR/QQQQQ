@@ -45,7 +45,10 @@ data class TagItem(
     val title: MutableState<String>,
     // null = שם הקובץ בתבנית "אמן - שיר" תקינה; אחרת הסבר מה לא ברור בשם
     val formatIssue: String?,
-    val checked: MutableState<Boolean>
+    val checked: MutableState<Boolean>,
+    // בחירת מה ייכתב בשדה האלבום כשיש כמה אמנים: שמות שהוסרו + האם להשאיר את המילה "סינגלים".
+    val albumOff: MutableState<Set<String>> = mutableStateOf(emptySet()),
+    val albumSingles: MutableState<Boolean> = mutableStateOf(true)
 )
 
 // oldFrames = הפריימים הישנים (כותרת/אמן/אלבום/אמן אלבום) בצורה מסודרת - מה שנדרש לביטול מדויק.
@@ -56,6 +59,56 @@ data class TagRunResult(val successCount: Int, val failures: List<FailureDetail>
 data class TagScanResult(val items: List<TagItem>, val alreadyTagged: Int)
 
 fun tagAlbumFor(artist: String): String = "$artist $SINGLES_WORD"
+
+// ---------- פיצול שם אמן לכמה אמנים (לבחירה בשדה האלבום) ----------
+// names = השמות; seps[i] = המפריד שבין names[i] ל-names[i+1] (כפי שנכתב במקור, למשל "&").
+class ArtistParts(val names: List<String>, val seps: List<String>)
+
+private val ARTIST_PART_SPLITTER = Regex("""\s*[,;&+/\\]\s*|\s+(?:feat\.?|ft\.?|and|vs\.?|x)\s+""", RegexOption.IGNORE_CASE)
+
+fun splitArtistParts(artist: String): ArtistParts {
+    val a = normalizeName(artist)
+    val names = ArrayList<String>()
+    val seps = ArrayList<String>()
+    var last = 0
+    var pendingSep: String? = null
+    for (m in ARTIST_PART_SPLITTER.findAll(a)) {
+        val seg = a.substring(last, m.range.first).trim()
+        if (seg.isNotEmpty()) {
+            if (names.isNotEmpty()) seps.add(pendingSep ?: "&")
+            names.add(seg)
+        }
+        pendingSep = m.value.trim()
+        last = m.range.last + 1
+    }
+    val tail = a.substring(last).trim()
+    if (tail.isNotEmpty()) {
+        if (names.isNotEmpty()) seps.add(pendingSep ?: "&")
+        names.add(tail)
+    }
+    return ArtistParts(names, seps)
+}
+
+private fun joinWithSep(sep: String): String = if (sep == "," || sep == ";") "$sep " else " $sep "
+
+// האלבום לפי בחירת המשתמש. בלי שינוי בבחירה - בדיוק כמו קודם ("<אמן> סינגלים").
+// אמן יחיד תמיד נשאר בברירת המחדל.
+fun tagAlbumFor(artist: String, off: Set<String>, singles: Boolean): String {
+    val parts = splitArtistParts(artist)
+    if (parts.names.size < 2) return tagAlbumFor(artist)
+    val selected = parts.names.indices.filter { parts.names[it] !in off }
+    if (selected.isEmpty()) return tagAlbumFor(artist)
+    if (selected.size == parts.names.size && singles) return tagAlbumFor(artist)
+    val sb = StringBuilder()
+    selected.forEachIndexed { k, idx ->
+        if (k == 0) sb.append(parts.names[idx]) else sb.append(joinWithSep(parts.seps[idx - 1])).append(parts.names[idx])
+    }
+    if (singles) sb.append(' ').append(SINGLES_WORD)
+    return sb.toString()
+}
+
+fun tagAlbumFor(item: TagItem): String =
+    tagAlbumFor(normalizeName(item.artist.value), item.albumOff.value, item.albumSingles.value)
 
 // השנה הנוכחית (לועזית, 4 ספרות) - נכתבת לשדה השנה בכל קובץ שמתויג.
 fun tagYearNow(): String = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR).toString()
@@ -192,7 +245,22 @@ private fun readCurrentTags(context: Context, doc: DocumentFile): TagCurrent {
 private fun isAlreadyTagged(cur: TagCurrent, artist: String, title: String): Boolean {
     val a = normalizeName(artist)
     return cur.year != null && cur.title == normalizeName(title) && cur.artist == a &&
-        cur.album == tagAlbumFor(a) && cur.albumArtist == a
+        albumMatchesArtist(cur.album, a) && cur.albumArtist == a
+}
+
+// האלבום הקיים תואם: או ברירת המחדל, או (כשיש כמה אמנים) הרכב שנבחר מתוכם -
+// כדי שקובץ שתויג עם בחירה כזו לא יופיע שוב בסריקה הבאה.
+private fun albumMatchesArtist(album: String?, artist: String): Boolean {
+    if (album == null) return false
+    if (album == tagAlbumFor(artist)) return true
+    val parts = splitArtistParts(artist)
+    if (parts.names.size < 2) return false
+    val all = parts.names.map { it.lowercase() }.toSet()
+    var rest = album.trim()
+    if (rest.endsWith(SINGLES_WORD)) rest = rest.removeSuffix(SINGLES_WORD).trim()
+    if (rest.isEmpty()) return false
+    val chosen = splitArtistParts(rest).names
+    return chosen.isNotEmpty() && chosen.all { it.lowercase() in all }
 }
 
 // ---------- כתיבה / ביטול ----------
@@ -232,7 +300,7 @@ fun performTag(context: Context, items: List<TagItem>, shouldCancel: () -> Boole
             failures.add(FailureDetail(item.fileName, "חסר שם אמן או שם שיר"))
             return@forEachIndexed
         }
-        val album = tagAlbumFor(artist)
+        val album = tagAlbumFor(item)
         val year = tagYearNow()
         var oldSerialized = ""
         val error = rewriteMp3(context, item.documentFile) { info ->
