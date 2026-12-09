@@ -1861,13 +1861,6 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                         if (sortStatusText.isNotEmpty()) StatusBanner(sortStatusText, sortStatusOk)
                         if (sortFailures.isNotEmpty()) FailuresPanel(sortFailures)
 
-                        val missingCount = sortItems.count { it.artistFolderMissing }
-                        if (fallbackDirUri != null && missingCount > 0) {
-                            FallbackToggleRow(missingCount, fallbackName ?: "", useFallbackDir) {
-                                useFallbackDir = it
-                                AppPrefs.setUseFallback(context, it)
-                            }
-                        }
                         if (sortItems.isNotEmpty()) {
                             SelectAllRow(sortFilteredChecked, filteredSort.size, sortAllFilteredSelected) {
                                 val newValue = !sortAllFilteredSelected
@@ -3118,7 +3111,11 @@ fun TagCard(
                     TagFieldLine("כותרת", title, item.current.title)
                     TagFieldLine("אמן", artist, item.current.artist)
                 }
-                TagFieldLine("אלבום", tagAlbumFor(artist), item.current.album)
+                if (splitArtistParts(artist).names.size >= 2) {
+                    AlbumPickerLine(item, artist)
+                } else {
+                    TagFieldLine("אלבום", tagAlbumFor(artist), item.current.album)
+                }
                 TagFieldLine("שנה", tagYearNow(), item.current.year)
                 if (reason != null) {
                     Spacer(modifier = Modifier.height(6.dp))
@@ -3164,6 +3161,65 @@ private fun TagFieldLine(label: String, newValue: String, oldValue: String?) {
     }
 }
 
+// שורת אלבום כשיש כמה אמנים: כל שם וגם "סינגלים" הם מילים שנלחצות (כמו קישור).
+// מילה מסומנת = תיכתב באלבום; לחיצה נוספת מסירה אותה. נשאר תמיד לפחות אמן אחד.
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun AlbumPickerLine(item: TagItem, artist: String) {
+    val colors = LocalAppColors.current
+    val parts = splitArtistParts(artist)
+    val off = item.albumOff.value.filter { it in parts.names }.toSet()
+    val singlesOn = item.albumSingles.value
+    val album = tagAlbumFor(artist, off, singlesOn)
+
+    @Composable
+    fun Pick(label: String, on: Boolean, onClick: () -> Unit) {
+        Text(
+            label,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (on) Primary else colors.mutedText.copy(alpha = 0.7f),
+            textDecoration = if (on) androidx.compose.ui.text.style.TextDecoration.Underline
+                else androidx.compose.ui.text.style.TextDecoration.LineThrough,
+            modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onClick).padding(horizontal = 3.dp, vertical = 2.dp)
+        )
+    }
+
+    Row(verticalAlignment = Alignment.Top, modifier = Modifier.padding(vertical = 1.dp)) {
+        Text("אלבום", fontSize = 11.sp, color = colors.mutedText, modifier = Modifier.width(44.dp).padding(top = 3.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp)
+            ) {
+                parts.names.forEachIndexed { i, name ->
+                    if (i > 0) {
+                        Text(parts.seps[i - 1], fontSize = 12.sp, color = colors.mutedText, modifier = Modifier.padding(top = 3.dp))
+                    }
+                    val on = name !in off
+                    Pick(name, on) {
+                        val newOff = if (on) off + name else off - name
+                        // לא מאפשרים להסיר את כל האמנים
+                        if (parts.names.any { it !in newOff }) item.albumOff.value = newOff
+                    }
+                }
+                Pick(SINGLES_WORD, singlesOn) { item.albumSingles.value = !singlesOn }
+            }
+            Text("ייכתב: $album", fontSize = 10.sp, color = colors.mutedText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (!singlesOn) {
+                Text(
+                    "בלי \"$SINGLES_WORD\" המיון לא יזהה את הקובץ",
+                    fontSize = 10.sp, color = colors.warnText, fontWeight = FontWeight.Bold
+                )
+            }
+            val old = item.current.album
+            if (old != null && old != album) {
+                Text("היה: $old", fontSize = 10.sp, color = colors.mutedText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
 @Composable
 fun EditableNameRow(label: String, state: MutableState<String>) {
     val colors = LocalAppColors.current
@@ -3189,26 +3245,6 @@ fun EditableNameRow(label: String, state: MutableState<String>) {
                 .background(colors.oldChip.copy(alpha = 0.6f))
                 .padding(horizontal = 8.dp, vertical = 6.dp)
         )
-    }
-}
-
-// מתג במסך המיון: אמנים שאין להם תיקייה - לשלוח לתיקייה שהוגדרה בהגדרות או ליצור להם תיקייה.
-@Composable
-fun FallbackToggleRow(count: Int, folderName: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    val colors = LocalAppColors.current
-    Surface(shape = RoundedCornerShape(14.dp), color = colors.newChip, modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-        Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Filled.FolderSpecial, contentDescription = null, tint = Primary, modifier = Modifier.size(20.dp))
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text("$count שירים של אמנים בלי תיקייה", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    if (checked) "יישלחו ל: $folderName" else "ייווצרו להם תיקיות חדשות",
-                    fontSize = 11.sp, color = colors.mutedText, maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
-            }
-            Switch(checked = checked, onCheckedChange = onChange)
-        }
     }
 }
 
