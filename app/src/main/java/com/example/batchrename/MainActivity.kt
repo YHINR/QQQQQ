@@ -691,6 +691,8 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
     val haptics = LocalHapticFeedback.current
 
     var mode by remember { mutableStateOf<AppMode?>(null) }
+    // לחיצה על אייקון התיקייה בכותרת במצב תרגום - המסך עצמו מפעיל את בורר התיקיות
+    var translatePickRequest by remember { mutableStateOf(0) }
 
     // ---- מצב שינוי שמות ----
     var renameItems by remember { mutableStateOf(listOf<RenameItem>()) }
@@ -1645,6 +1647,9 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                         if (mode == AppMode.TAG && hasTagFolder) {
                             HeaderIconButton(Icons.Filled.FolderOpen, "החלף תיקייה") { tagFolderPicker.launch(null) }
                         }
+                        if (mode == AppMode.TRANSLATE) {
+                            HeaderIconButton(Icons.Filled.FolderOpen, "החלף תיקייה") { translatePickRequest++ }
+                        }
                         if (mode == AppMode.SORT && (hasSortRoot || hasSortFolder)) {
                             Box {
                                 HeaderIconButton(Icons.Filled.FolderOpen, "החלף תיקייה") { folderMenuExpanded = true }
@@ -1987,7 +1992,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
 
                 // ---------- מצב תרגום שמות לעברית ----------
                 AppMode.TRANSLATE -> {
-                    TranslateScreen()
+                    TranslateScreen(pickRequest = translatePickRequest)
                 }
 
                 // ---------- מסך הגדרות ----------
