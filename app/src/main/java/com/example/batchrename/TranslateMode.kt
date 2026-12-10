@@ -1,0 +1,423 @@
+package com.example.batchrename
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.PowerManager
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.SearchOff
+import androidx.compose.material.icons.filled.Translate
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+// ==================== מצב "תרגום שמות לעברית" ====================
+// סורק תיקייה, מתרגם את שמות הקבצים באנגלית לעברית (בלי הסיומת), ומציג תצוגה
+// מקדימה עם בחירה לפני שינוי השם בפועל. הכול רץ על המכשיר ובלי אינטרנט:
+// מילון מובנה למילים נפוצות + תעתיק פונטי לשאר (ראה HebrewTranslit).
+
+// סורק את התיקייה ומחזיר פריטים לשינוי שם. קבצים בלי אותיות לטיניות בשם
+// (כבר בעברית) מדולגים, וכך גם קבצים שהתרגום לא שינה בהם דבר.
+internal fun scanTranslateFolder(context: Context, uri: Uri, ignoreList: List<String>): List<RenameItem> {
+    val tree = DocumentFile.fromTreeUri(context, uri) ?: return emptyList()
+    val result = ArrayList<RenameItem>()
+    tree.listFiles().forEach { file ->
+        if (!file.isFile) return@forEach
+        val name = file.name ?: return@forEach
+        if (isIgnoredFile(name, ignoreList)) return@forEach
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        if (!HebrewTranslit.hasLatin(base)) return@forEach
+        val newName = normalizeName(HebrewTranslit.translateName(base)) + ext
+        if (newName != name) result.add(RenameItem(file, name, newName, mutableStateOf(true)))
+    }
+    return result
+}
+
+// ---------- מעבר דרך Google Translate (בהעתק-הדבק) ----------
+// ל-Google Translate אין ממשק לאפליקציות אחרות, אז עובדים דרך הלוח: מעתיקים אליו את
+// שמות הקבצים (שורה לקובץ), המשתמש מתרגם שם (גם אופליין, לפי החבילות שהורדו), מעתיק
+// את התוצאה וחוזר - ואנחנו מחזירים כל שורה לקובץ שלה.
+private const val GOOGLE_TRANSLATE_PACKAGE = "com.google.android.apps.translate"
+private const val GOOGLE_CHUNK_CHARS = 4500 // המגבלה של Google Translate היא 5000 תווים
+private val HEBREW_LETTER = Regex("[\\u05D0-\\u05EA]")
+
+private fun baseOf(name: String): String {
+    val dot = name.lastIndexOf('.')
+    return if (dot > 0) name.substring(0, dot) else name
+}
+
+private fun extOf(name: String): String {
+    val dot = name.lastIndexOf('.')
+    return if (dot > 0) name.substring(dot) else ""
+}
+
+// הטקסט שנשלח לתרגום: שם בלי סיומת, קו תחתון כרווח, ובלי שורות חדשות בתוך השם.
+private fun googleLineFor(item: RenameItem): String =
+    baseOf(item.oldName).replace('_', ' ').replace('\n', ' ').replace('\r', ' ').trim()
+
+private fun buildGoogleChunks(items: List<RenameItem>): List<List<RenameItem>> {
+    val chunks = ArrayList<List<RenameItem>>()
+    var cur = ArrayList<RenameItem>()
+    var len = 0
+    for (item in items) {
+        val l = googleLineFor(item).length + 1
+        if (cur.isNotEmpty() && len + l > GOOGLE_CHUNK_CHARS) {
+            chunks.add(cur); cur = ArrayList(); len = 0
+        }
+        cur.add(item); len += l
+    }
+    if (cur.isNotEmpty()) chunks.add(cur)
+    return chunks
+}
+
+// מנקה שורה מתורגמת לשם קובץ תקין: בלי תווים אסורים ובלי רווחים כפולים.
+private fun cleanTranslatedLine(line: String): String =
+    normalizeName(line.replace(Regex("[/\\\\:*?\"<>|]"), " "))
+
+private fun readClipboardText(context: Context): String {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return ""
+    val clip = cm.primaryClip ?: return ""
+    if (clip.itemCount == 0) return ""
+    return clip.getItemAt(0).coerceToText(context)?.toString() ?: ""
+}
+
+@Composable
+fun ColumnScope.TranslateScreen() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val colors = LocalAppColors.current
+    val haptics = LocalHapticFeedback.current
+
+    var folderUri by remember { mutableStateOf<Uri?>(null) }
+    var items by remember { mutableStateOf(listOf<RenameItem>()) }
+    var busy by remember { mutableStateOf(false) }          // סריקה + תרגום
+    var running by remember { mutableStateOf(false) }       // שינוי שמות בפועל
+    var progress by remember { mutableStateOf(0 to 0) }
+    var statusText by remember { mutableStateOf("") }
+    var statusOk by remember { mutableStateOf(true) }
+    var failures by remember { mutableStateOf(listOf<FailureDetail>()) }
+    var done by remember { mutableStateOf(false) }
+
+    // ---- מעבר דרך Google Translate ----
+    var googleChunks by remember { mutableStateOf(listOf<List<RenameItem>>()) }
+    var googleIdx by remember { mutableStateOf(0) }          // החלק הנוכחי (ממתין להעתקה או להדבקה)
+    var googleWaiting by remember { mutableStateOf(false) }  // החלק הועתק ומחכים להדבקת התרגום
+    var googleApplied by remember { mutableStateOf(0) }
+
+    // שירות החזית מגביר את סיכוי ההישרדות של התהליך בזמן שהמשתמש בתוך Google Translate
+    val googleActiveNow = rememberUpdatedState(googleChunks.isNotEmpty())
+    DisposableEffect(Unit) {
+        onDispose { if (googleActiveNow.value) OperationService.stop(context) }
+    }
+
+    fun googleCancel() {
+        googleChunks = emptyList(); googleIdx = 0; googleWaiting = false; googleApplied = 0
+        OperationService.stop(context)
+    }
+
+    fun scan(uri: Uri) {
+        if (busy || running) return
+        scope.launch {
+            busy = true
+            statusText = ""
+            failures = emptyList()
+            done = false
+            items = emptyList()
+            googleCancel()
+            try {
+                val found = withContext(Dispatchers.IO) { scanTranslateFolder(context, uri, AppPrefs.getIgnoreList(context)) }
+                items = found
+                if (found.isEmpty()) {
+                    statusText = "לא נמצאו קבצים עם שמות באנגלית לתרגום"; statusOk = false
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                statusText = e.message ?: "שגיאה בתרגום"; statusOk = false
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun googleSend(index: Int) {
+        val chunk = googleChunks.getOrNull(index) ?: return
+        val text = chunk.joinToString("\n") { googleLineFor(it) }
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        if (cm == null) {
+            Toast.makeText(context, "לא ניתן לגשת ללוח", Toast.LENGTH_SHORT).show()
+            return
+        }
+        cm.setPrimaryClip(ClipData.newPlainText("names", text))
+        googleIdx = index
+        googleWaiting = true
+        val intent = context.packageManager.getLaunchIntentForPackage(GOOGLE_TRANSLATE_PACKAGE)
+        if (intent == null) {
+            Toast.makeText(context, "Google Translate לא נמצא במכשיר", Toast.LENGTH_LONG).show()
+        } else {
+            try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+            } catch (e: Exception) {
+                Toast.makeText(context, "לא ניתן לפתוח את Google Translate", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    fun googleStart() {
+        if (items.isEmpty() || busy || running) return
+        statusText = ""
+        failures = emptyList()
+        googleChunks = buildGoogleChunks(items)
+        googleApplied = 0
+        OperationService.start(context, "ממתין לתרגום מ-Google Translate")
+        googleSend(0)
+    }
+
+    fun googlePaste() {
+        val idx = googleIdx
+        val chunk = googleChunks.getOrNull(idx) ?: return
+        val raw = readClipboardText(context).replace("\r", "")
+        var lines = raw.split("\n").map { it.trim() }.dropWhile { it.isEmpty() }.dropLastWhile { it.isEmpty() }
+        // Google Translate לפעמים מוסיף שורות ריקות בין שורות - מנסים שוב בלעדיהן
+        if (lines.size != chunk.size) lines = lines.filter { it.isNotEmpty() }
+        if (lines.size != chunk.size) {
+            statusText = "מספר השורות לא תואם: הודבקו ${lines.size}, ציפיתי ל-${chunk.size}. העתק שוב את כל התרגום מ-Google Translate"
+            statusOk = false
+            return
+        }
+        if (lines.count { HEBREW_LETTER.containsMatchIn(it) } < (lines.size + 1) / 2) {
+            statusText = "בלוח אין תרגום לעברית (נראה שהועתק הטקסט המקורי). תרגם ב-Google Translate והעתק את התוצאה"
+            statusOk = false
+            return
+        }
+        val newNames = HashMap<Uri, String>()
+        chunk.forEachIndexed { i, item ->
+            val cleaned = cleanTranslatedLine(lines[i])
+            if (cleaned.isNotBlank() && HEBREW_LETTER.containsMatchIn(cleaned)) {
+                newNames[item.documentFile.uri] = cleaned + extOf(item.oldName)
+            }
+        }
+        items = items.map { item -> newNames[item.documentFile.uri]?.let { item.copy(newName = it) } ?: item }
+        googleApplied += newNames.size
+        googleWaiting = false
+        if (idx + 1 < googleChunks.size) {
+            googleIdx = idx + 1
+            statusText = "חלק ${idx + 1} מתוך ${googleChunks.size} הוחל. נשארו עוד חלקים - העתק את הבא"
+            statusOk = true
+        } else {
+            statusText = "התרגום של Google הוחל על $googleApplied קבצים. בדוק את התצוגה המקדימה ואשר"
+            statusOk = true
+            googleCancel()
+        }
+    }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri != null) {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+            folderUri = uri
+            scan(uri)
+        }
+    }
+
+    fun runRename(selected: List<RenameItem>) {
+        val uri = folderUri ?: return
+        if (running || busy) return
+        scope.launch {
+            var wl: PowerManager.WakeLock? = null
+            running = true
+            try {
+                OperationService.start(context, "מתרגם שמות קבצים...")
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                wl = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BatchRename:translate")
+                wl?.acquire(5 * 60 * 1000L)
+
+                // לא דורסים קבצים קיימים: פריט ששם היעד שלו כבר תפוס (או שמתכנס לאותו שם
+                // עם פריט אחר) מדולג, ומדווח למשתמש.
+                val dups = withContext(Dispatchers.IO) { findRenameDuplicateTargets(context, uri, selected) }
+                val toRun = selected.filter { it.documentFile.uri !in dups }
+                val skipped = selected.filter { it.documentFile.uri in dups }
+                    .map { FailureDetail(it.oldName, "השם החדש כבר קיים או חוזר בקובץ אחר - דולג") }
+
+                progress = 0 to toRun.size
+                val result = withContext(Dispatchers.IO) {
+                    performRename(context, uri, toRun) { d, t -> progress = d to t }
+                }
+                failures = skipped + result.failures
+                statusOk = failures.isEmpty()
+                statusText = "הושלם: ${result.successCount} הצליחו" + if (failures.isNotEmpty()) ", ${failures.size} לא בוצעו" else ""
+
+                AppPrefs.addHistoryEntry(
+                    context,
+                    HistoryEntry(
+                        "rename", result.successCount, failures.size, System.currentTimeMillis(),
+                        details = result.renameRecords.map { (newName, oldName) ->
+                            HistoryDetail("rename", oldName, newName, folderUri = uri.toString(), oldName = oldName, newName = newName)
+                        }
+                    )
+                )
+                postCompletionNotification(context, APP_NAME, "תרגום שמות הושלם: ${result.successCount} קבצים")
+                googleCancel()
+                if (result.successCount > 0) {
+                    done = true
+                    items = emptyList()
+                } else {
+                    scan(uri)
+                }
+            } finally {
+                OperationService.stop(context)
+                wl?.release()
+                running = false
+            }
+        }
+    }
+
+    if (folderUri == null) {
+        EmptyFolderPrompt(
+            icon = Icons.Filled.Translate,
+            title = "תרגום שמות לעברית",
+            description = "בחר תיקייה, ושמות הקבצים באנגלית יתורגמו לעברית (הסיומת נשארת)",
+            tip = "עובד בלי אינטרנט: מילים נפוצות מתורגמות, והשאר מתועתק לעברית. אפשר לבטל קבצים בתצוגה המקדימה",
+            onClick = { picker.launch(null) }
+        )
+        return
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        TextButton(onClick = { googleStart() }, enabled = items.isNotEmpty() && !busy && !running && googleChunks.isEmpty()) {
+            Icon(Icons.Filled.Translate, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("תרגום דרך Google Translate", fontSize = 12.sp)
+        }
+        TextButton(onClick = { picker.launch(null) }, enabled = !busy && !running) {
+            Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("החלף תיקייה", fontSize = 12.sp)
+        }
+    }
+
+    if (busy) {
+        SkeletonScanningList("מתרגם שמות קבצים...")
+        return
+    }
+
+    if (statusText.isNotEmpty()) StatusBanner(statusText, statusOk)
+    if (failures.isNotEmpty()) FailuresPanel(failures)
+
+    if (googleChunks.isNotEmpty()) {
+        Surface(
+            shape = RoundedCornerShape(16.dp), color = colors.cardBg, shadowElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+        ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+                Text(
+                    "Google Translate - חלק ${googleIdx + 1} מתוך ${googleChunks.size}",
+                    fontWeight = FontWeight.Bold, fontSize = 13.sp
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    if (googleWaiting)
+                        "השמות הועתקו ללוח. ב-Google Translate: בחר אנגלית ← עברית, הדבק בשדה, העתק את התרגום וחזור לכאן."
+                    else
+                        "לחץ כדי להעתיק את החלק הבא ולפתוח את Google Translate.",
+                    fontSize = 12.sp, color = colors.mutedText
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (googleWaiting) {
+                        Button(onClick = { googlePaste() }) { Text("הדבק תרגום") }
+                        TextButton(onClick = { googleSend(googleIdx) }) { Text("העתק שוב ופתח", fontSize = 12.sp) }
+                    } else {
+                        Button(onClick = { googleSend(googleIdx) }) { Text("העתק ופתח את Google Translate") }
+                    }
+                    TextButton(onClick = { googleCancel() }) { Text("בטל", fontSize = 12.sp) }
+                }
+            }
+        }
+    }
+
+    val checkedCount = items.count { it.checked.value }
+    val allSelected = items.isNotEmpty() && checkedCount == items.size
+    if (items.isNotEmpty()) {
+        SelectAllRow(checkedCount, items.size, allSelected) {
+            val v = !allSelected
+            items.forEach { it.checked.value = v }
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+    }
+    Spacer(modifier = Modifier.height(4.dp))
+
+    when {
+        running -> {
+            Text("משנה שמות...", color = colors.mutedText, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp))
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            if (progress.second > 0) {
+                Text("${progress.first} / ${progress.second}", color = colors.mutedText, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+            }
+        }
+        items.isEmpty() && done -> Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Color(0xFF2ECC71), modifier = Modifier.size(52.dp))
+            Spacer(modifier = Modifier.height(10.dp))
+            Text("תרגום השמות הושלם", fontWeight = FontWeight.Bold, fontSize = 15.sp, textAlign = TextAlign.Center)
+            Spacer(modifier = Modifier.height(6.dp))
+            TextButton(onClick = { folderUri?.let { scan(it) } }) {
+                Text("סרוק את התיקייה שוב", color = Primary, fontSize = 12.sp)
+            }
+        }
+        items.isEmpty() -> EmptyState(Icons.Filled.SearchOff, "לא נמצאו קבצים לתרגום")
+        else -> {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(bottom = 12.dp)
+            ) {
+                items(items) { item -> FileRenameCard(item, haptics) }
+            }
+            ConfirmButton("תרגם ושנה שמות ($checkedCount)", checkedCount > 0) {
+                runRename(items.filter { it.checked.value })
+            }
+        }
+    }
+}
