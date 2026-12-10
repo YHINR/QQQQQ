@@ -83,20 +83,42 @@ private fun extOf(name: String): String {
     return if (dot > 0) name.substring(dot) else ""
 }
 
-// הטקסט שנשלח לתרגום: שם בלי סיומת, קו תחתון כרווח, ובלי שורות חדשות בתוך השם.
-private fun googleLineFor(item: RenameItem): String =
-    baseOf(item.oldName).replace('_', ' ').replace('\n', ' ').replace('\r', ' ').trim()
+// קטע באנגלית: מילים (עם גרש פנימי) שמחוברות ביניהן ברווחים או בקו תחתון.
+// רק קטעים כאלה נשלחים ל-Google Translate - עברית, מספרים ומפרידים נשארים במקומם.
+private val ENGLISH_RUN = Regex("[A-Za-z]+(?:['\u2019][A-Za-z]+)*(?:[ _]+[A-Za-z]+(?:['\u2019][A-Za-z]+)*)*")
 
-private fun buildGoogleChunks(items: List<RenameItem>): List<List<RenameItem>> {
-    val chunks = ArrayList<List<RenameItem>>()
-    var cur = ArrayList<RenameItem>()
+// שם קובץ מפורק לחלקים: (true, קטע באנגלית) / (false, כל השאר כמו שהוא)
+private class GoogleEntry(val item: RenameItem, val parts: List<Pair<Boolean, String>>) {
+    // השורות שנשלחות לתרגום: קו תחתון כרווח, ובלי שורות חדשות בתוך קטע
+    val runs: List<String>
+        get() = parts.filter { it.first }.map { it.second.replace('_', ' ').replace('\n', ' ').replace('\r', ' ').trim() }
+}
+
+// null = אין בשם אף קטע באנגלית, ולכן אין מה לשלוח
+private fun googleEntryFor(item: RenameItem): GoogleEntry? {
+    val base = baseOf(item.oldName)
+    val parts = ArrayList<Pair<Boolean, String>>()
+    var pos = 0
+    for (m in ENGLISH_RUN.findAll(base)) {
+        if (m.range.first > pos) parts.add(false to base.substring(pos, m.range.first))
+        parts.add(true to m.value)
+        pos = m.range.last + 1
+    }
+    if (parts.none { it.first }) return null
+    if (pos < base.length) parts.add(false to base.substring(pos))
+    return GoogleEntry(item, parts)
+}
+
+private fun buildGoogleChunks(items: List<RenameItem>): List<List<GoogleEntry>> {
+    val chunks = ArrayList<List<GoogleEntry>>()
+    var cur = ArrayList<GoogleEntry>()
     var len = 0
-    for (item in items) {
-        val l = googleLineFor(item).length + 1
+    for (entry in items.mapNotNull { googleEntryFor(it) }) {
+        val l = entry.runs.sumOf { it.length + 1 }
         if (cur.isNotEmpty() && len + l > GOOGLE_CHUNK_CHARS) {
             chunks.add(cur); cur = ArrayList(); len = 0
         }
-        cur.add(item); len += l
+        cur.add(entry); len += l
     }
     if (cur.isNotEmpty()) chunks.add(cur)
     return chunks
@@ -153,7 +175,7 @@ fun ColumnScope.TranslateScreen(pickRequest: Int = 0) {
     var done by remember { mutableStateOf(false) }
 
     // ---- מעבר דרך Google Translate ----
-    var googleChunks by remember { mutableStateOf(listOf<List<RenameItem>>()) }
+    var googleChunks by remember { mutableStateOf(listOf<List<GoogleEntry>>()) }
     var googleIdx by remember { mutableStateOf(0) }          // החלק הנוכחי (ממתין להעתקה או להדבקה)
     var googleWaiting by remember { mutableStateOf(false) }  // החלק הועתק ומחכים להדבקת התרגום
     var googleApplied by remember { mutableStateOf(0) }
@@ -196,7 +218,7 @@ fun ColumnScope.TranslateScreen(pickRequest: Int = 0) {
 
     fun googleSend(index: Int) {
         val chunk = googleChunks.getOrNull(index) ?: return
-        val text = chunk.joinToString("\n") { googleLineFor(it) }
+        val text = chunk.flatMap { it.runs }.joinToString("\n")
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         if (cm == null) {
             Toast.makeText(context, "לא ניתן לגשת ללוח", Toast.LENGTH_SHORT).show()
@@ -222,7 +244,12 @@ fun ColumnScope.TranslateScreen(pickRequest: Int = 0) {
         if (items.isEmpty() || busy || running) return
         statusText = ""
         failures = emptyList()
-        googleChunks = buildGoogleChunks(items)
+        val chunks = buildGoogleChunks(items)
+        if (chunks.isEmpty()) {
+            statusText = "אין קבצים עם טקסט באנגלית לשליחה"; statusOk = false
+            return
+        }
+        googleChunks = chunks
         googleApplied = 0
         OperationService.start(context, "ממתין לתרגום מ-Google Translate")
         googleSend(0)
@@ -233,10 +260,11 @@ fun ColumnScope.TranslateScreen(pickRequest: Int = 0) {
         val chunk = googleChunks.getOrNull(idx) ?: return
         val raw = readClipboardText(context).replace("\r", "")
         var lines = raw.split("\n").map { it.trim() }.dropWhile { it.isEmpty() }.dropLastWhile { it.isEmpty() }
+        val expected = chunk.sumOf { it.runs.size }
         // Google Translate לפעמים מוסיף שורות ריקות בין שורות - מנסים שוב בלעדיהן
-        if (lines.size != chunk.size) lines = lines.filter { it.isNotEmpty() }
-        if (lines.size != chunk.size) {
-            statusText = "מספר השורות לא תואם: הודבקו ${lines.size}, ציפיתי ל-${chunk.size}. העתק שוב את כל התרגום מ-Google Translate"
+        if (lines.size != expected) lines = lines.filter { it.isNotEmpty() }
+        if (lines.size != expected) {
+            statusText = "מספר השורות לא תואם: הודבקו ${lines.size}, ציפיתי ל-$expected. העתק שוב את כל התרגום מ-Google Translate"
             statusOk = false
             return
         }
@@ -245,12 +273,21 @@ fun ColumnScope.TranslateScreen(pickRequest: Int = 0) {
             statusOk = false
             return
         }
+        // מחזירים כל שורה לקטע שלה בתוך שם הקובץ; כל מה שאינו קטע באנגלית נשאר כמו במקור
         val newNames = HashMap<Uri, String>()
-        chunk.forEachIndexed { i, item ->
-            val cleaned = cleanTranslatedLine(lines[i])
-            if (cleaned.isNotBlank() && HEBREW_LETTER.containsMatchIn(cleaned)) {
-                newNames[item.documentFile.uri] = cleaned + extOf(item.oldName)
+        var li = 0
+        chunk.forEach { entry ->
+            val sb = StringBuilder()
+            entry.parts.forEach { (isRun, text) ->
+                if (isRun) {
+                    val cleaned = cleanTranslatedLine(lines[li++])
+                    sb.append(if (cleaned.isNotBlank()) cleaned else text)
+                } else {
+                    sb.append(text)
+                }
             }
+            val newBase = normalizeName(sb.toString())
+            if (newBase.isNotBlank()) newNames[entry.item.documentFile.uri] = newBase + extOf(entry.item.oldName)
         }
         items = items.map { item -> newNames[item.documentFile.uri]?.let { item.copy(newName = it) } ?: item }
         googleApplied += newNames.size
