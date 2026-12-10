@@ -17,13 +17,14 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,6 +111,28 @@ private fun readClipboardText(context: Context): String {
     val clip = cm.primaryClip ?: return ""
     if (clip.itemCount == 0) return ""
     return clip.getItemAt(0).coerceToText(context)?.toString() ?: ""
+}
+
+// כפתור גלולה בסגנון האפליקציה. solid = סגול מלא עם טקסט לבן (פעולה ראשית) - בולט גם במצב כהה;
+// אחרת גלולה אפורה עם מסגרת במצב כהה (כמו "בטל הכל").
+@Composable
+private fun TranslatePill(label: String, icon: ImageVector? = null, solid: Boolean = true, onClick: () -> Unit) {
+    val colors = LocalAppColors.current
+    val fg = if (solid) Color.White else colors.mutedText
+    Surface(
+        onClick = onClick, shape = RoundedCornerShape(50),
+        color = if (solid) Primary else colors.oldChip,
+        border = if (!solid && colors.isDark) BorderStroke(1.dp, colors.mutedText.copy(alpha = 0.35f)) else null,
+        shadowElevation = if (solid) 3.dp else 0.dp
+    ) {
+        Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (icon != null) {
+                Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+            Text(label, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = fg)
+        }
+    }
 }
 
 @Composable
@@ -323,17 +346,10 @@ fun ColumnScope.TranslateScreen(pickRequest: Int = 0) {
         return
     }
 
-    // כפתור בסגנון שאר האפליקציה (גלולה כמו "בחר הכל"); מוצג רק כשיש מה לתרגם
+    // מוצג רק כשיש מה לתרגם
     if (items.isNotEmpty() && !busy && !running && googleChunks.isEmpty()) {
-        Surface(
-            onClick = { googleStart() }, shape = RoundedCornerShape(50), color = colors.newChip,
-            modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
-        ) {
-            Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.Translate, contentDescription = null, tint = Primary, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("תרגום דרך Google Translate", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Primary)
-            }
+        Box(modifier = Modifier.padding(top = 4.dp, bottom = 6.dp)) {
+            TranslatePill("תרגום דרך Google Translate", Icons.Filled.Translate) { googleStart() }
         }
     }
 
@@ -366,12 +382,12 @@ fun ColumnScope.TranslateScreen(pickRequest: Int = 0) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (googleWaiting) {
-                        Button(onClick = { googlePaste() }) { Text("הדבק תרגום") }
-                        TextButton(onClick = { googleSend(googleIdx) }) { Text("העתק שוב ופתח", fontSize = 12.sp) }
+                        TranslatePill("הדבק תרגום") { googlePaste() }
+                        TranslatePill("העתק שוב ופתח", solid = false) { googleSend(googleIdx) }
                     } else {
-                        Button(onClick = { googleSend(googleIdx) }) { Text("העתק ופתח את Google Translate") }
+                        TranslatePill("העתק ופתח את Google Translate", Icons.Filled.Translate) { googleSend(googleIdx) }
                     }
-                    TextButton(onClick = { googleCancel() }) { Text("בטל", fontSize = 12.sp) }
+                    TranslatePill("בטל", solid = false) { googleCancel() }
                 }
             }
         }
