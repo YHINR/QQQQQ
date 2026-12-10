@@ -161,7 +161,7 @@ internal const val APP_NAME = "החלף בקליק"
 internal const val NOTIF_CHANNEL_ID = "batch_rename_channel"
 private const val BIG_BATCH_THRESHOLD = 20
 
-enum class AppMode { RENAME, SORT, TAG, SETTINGS, HISTORY }
+enum class AppMode { RENAME, SORT, TAG, TRANSLATE, SETTINGS, HISTORY }
 
 // מחזיק את משימת הסריקה הפעילה ומספר "דור" - ראה refreshSort.
 class ScanHandle {
@@ -1595,6 +1595,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                                     AppMode.RENAME -> "שינוי שמות קבצים"
                                     AppMode.SORT -> "מיון סינגלים"
                                     AppMode.TAG -> "תיוג קבצי MP3"
+                                    AppMode.TRANSLATE -> "תרגום שמות לעברית"
                                     AppMode.SETTINGS -> "הגדרות"
                                     AppMode.HISTORY -> "היסטוריית פעולות"
                                     null -> APP_NAME
@@ -1757,13 +1758,23 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                                 ) { mode = AppMode.RENAME }
                             }
                             Spacer(modifier = Modifier.height(12.dp))
-                            ActionTile(
-                                icon = Icons.Filled.LibraryMusic,
-                                title = "מיון סינגלים",
-                                subtitle = "מיון שירים לפי תגיות",
-                                gradient = Brush.linearGradient(listOf(Accent, Primary)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) { mode = AppMode.SORT }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                ActionTile(
+                                    icon = Icons.Filled.LibraryMusic,
+                                    title = "מיון סינגלים",
+                                    subtitle = "מיון שירים לפי תגיות",
+                                    gradient = Brush.linearGradient(listOf(Accent, Primary)),
+                                    modifier = Modifier.weight(1f)
+                                ) { mode = AppMode.SORT }
+
+                                ActionTile(
+                                    icon = Icons.Filled.Translate,
+                                    title = "תרגום שמות",
+                                    subtitle = "מאנגלית לעברית",
+                                    gradient = Brush.linearGradient(listOf(Primary, Accent)),
+                                    modifier = Modifier.weight(1f)
+                                ) { mode = AppMode.TRANSLATE }
+                            }
 
                             Spacer(modifier = Modifier.height(24.dp))
                         }
@@ -1972,6 +1983,11 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                             }
                         }
                     }
+                }
+
+                // ---------- מצב תרגום שמות לעברית ----------
+                AppMode.TRANSLATE -> {
+                    TranslateScreen()
                 }
 
                 // ---------- מסך הגדרות ----------
