@@ -113,7 +113,7 @@ private fun readClipboardText(context: Context): String {
 }
 
 @Composable
-fun ColumnScope.TranslateScreen() {
+fun ColumnScope.TranslateScreen(pickRequest: Int = 0) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val colors = LocalAppColors.current
@@ -254,6 +254,12 @@ fun ColumnScope.TranslateScreen() {
         }
     }
 
+    // לחיצה על "החלף תיקייה" בכותרת (רק לחיצה חדשה - לא ערך ישן מכניסה קודמת למצב)
+    val initialPickRequest = remember { pickRequest }
+    LaunchedEffect(pickRequest) {
+        if (pickRequest != initialPickRequest && !busy && !running) picker.launch(null)
+    }
+
     fun runRename(selected: List<RenameItem>) {
         val uri = folderUri ?: return
         if (running || busy) return
@@ -317,20 +323,17 @@ fun ColumnScope.TranslateScreen() {
         return
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        TextButton(onClick = { googleStart() }, enabled = items.isNotEmpty() && !busy && !running && googleChunks.isEmpty()) {
-            Icon(Icons.Filled.Translate, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("תרגום דרך Google Translate", fontSize = 12.sp)
-        }
-        TextButton(onClick = { picker.launch(null) }, enabled = !busy && !running) {
-            Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("החלף תיקייה", fontSize = 12.sp)
+    // כפתור בסגנון שאר האפליקציה (גלולה כמו "בחר הכל"); מוצג רק כשיש מה לתרגם
+    if (items.isNotEmpty() && !busy && !running && googleChunks.isEmpty()) {
+        Surface(
+            onClick = { googleStart() }, shape = RoundedCornerShape(50), color = colors.newChip,
+            modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
+        ) {
+            Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Translate, contentDescription = null, tint = Primary, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("תרגום דרך Google Translate", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Primary)
+            }
         }
     }
 
