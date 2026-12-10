@@ -2750,18 +2750,18 @@ fun SelectAllRow(checkedCount: Int, total: Int, allSelected: Boolean, onToggle: 
         horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
     ) {
         Surface(
-            onClick = onToggle, shape = RoundedCornerShape(50), color = if (allSelected) colors.oldChip else colors.newChip,
-            border = if (colors.isDark) BorderStroke(1.dp, colors.mutedText.copy(alpha = 0.35f)) else null
+            onClick = onToggle, shape = RoundedCornerShape(50), color = if (allSelected) colors.oldChip else Primary,
+            border = if (colors.isDark && allSelected) BorderStroke(1.dp, colors.mutedText.copy(alpha = 0.35f)) else null
         ) {
             Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     if (allSelected) Icons.Filled.RemoveDone else Icons.Filled.DoneAll,
-                    contentDescription = null, tint = if (allSelected) colors.mutedText else Primary, modifier = Modifier.size(16.dp)
+                    contentDescription = null, tint = if (allSelected) colors.mutedText else Color.White, modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     if (allSelected) "בטל הכל" else "בחר הכל",
-                    fontSize = 13.sp, fontWeight = FontWeight.Bold, color = if (allSelected) colors.mutedText else Primary
+                    fontSize = 13.sp, fontWeight = FontWeight.Bold, color = if (allSelected) colors.mutedText else Color.White
                 )
             }
         }
@@ -3275,16 +3275,16 @@ fun ContinueButton(label: String, icon: ImageVector, enabled: Boolean, onClick: 
     val colors = LocalAppColors.current
     Surface(
         onClick = onClick, enabled = enabled, shape = RoundedCornerShape(16.dp),
-        color = colors.newChip, border = BorderStroke(1.dp, Primary.copy(alpha = 0.5f)),
+        color = if (enabled) Primary else colors.mutedText.copy(alpha = 0.3f),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
             horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(icon, contentDescription = null, tint = Primary, modifier = Modifier.size(20.dp))
+            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
             Spacer(modifier = Modifier.width(8.dp))
-            Text(label, color = Primary, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+            Text(label, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
         }
     }
 }
