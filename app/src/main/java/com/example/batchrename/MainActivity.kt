@@ -210,7 +210,7 @@ internal fun resolveDest(item: SortItem, routing: SortRouting): ResolvedDest {
     return when {
         r is SortRoute.Fallback && fb != null -> ResolvedDest(true, item.letter, item.artist, false)
         r is SortRoute.Existing -> ResolvedDest(false, r.letter, r.artist, r.placeDirectly)
-        r == null && fb != null && routing.fallbackByDefault && item.artistFolderMissing ->
+        r == null && fb != null && routing.fallbackByDefault && item.willCreateFolder ->
             ResolvedDest(true, item.letter, item.artist, false)
         else -> ResolvedDest(false, item.letter, item.artist, item.placeDirectlyInArtistFolder)
     }
@@ -2939,7 +2939,7 @@ fun SortCard(
     val manual = route != null
     // יעד "תיקיית ברירת מחדל": נבחר ידנית, או אוטומטית לאמן בלי תיקייה כשהמתג דלוק
     val toFallback = fallbackName != null &&
-        (route is SortRoute.Fallback || (route == null && fallbackByDefault && item.artistFolderMissing))
+        (route is SortRoute.Fallback || (route == null && fallbackByDefault && item.willCreateFolder))
     val existing = route as? SortRoute.Existing
     val destText = when {
         toFallback -> "$fallbackName / ${item.fileName}"
@@ -2967,7 +2967,8 @@ fun SortCard(
                             Text(
                                 when {
                                     toFallback && manual -> "נבחר ידנית: יישלח ל-$fallbackName"
-                                    toFallback -> "אין תיקיית אמן - יישלח ל-$fallbackName"
+                                    toFallback && item.artistFolderMissing -> "אין תיקיית אמן - יישלח ל-$fallbackName"
+                                    toFallback -> "אין תיקיית סינגלים - יישלח ל-$fallbackName"
                                     else -> "נבחר ידנית: אמן קיים"
                                 },
                                 fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Primary
@@ -3019,8 +3020,13 @@ fun SortDestDialog(
                 if (fallbackName != null) {
                     DestOptionRow(Icons.Filled.FolderSpecial, "שלח ל-$fallbackName", null, current is SortRoute.Fallback) { onPick(SortRoute.Fallback) }
                 }
-                if (item.artistFolderMissing) {
-                    DestOptionRow(Icons.Filled.CreateNewFolder, "צור תיקייה חדשה לאמן", item.artist, current is SortRoute.CreateNew) { onPick(SortRoute.CreateNew) }
+                if (item.willCreateFolder) {
+                    DestOptionRow(
+                        Icons.Filled.CreateNewFolder,
+                        if (item.artistFolderMissing) "צור תיקייה חדשה לאמן" else "צור תיקיית סינגלים",
+                        item.artist,
+                        current is SortRoute.CreateNew
+                    ) { onPick(SortRoute.CreateNew) }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(
@@ -4219,6 +4225,28 @@ fun isIgnoredFile(fileName: String, ignoreList: List<String>): Boolean {
     return ignoreList.any { pattern -> pattern.isNotBlank() && lower.contains(pattern.trim().lowercase()) }
 }
 
+// מספר בסוגריים בשם הקובץ, למשל " (2)" או "(12)" - ייתכן שנוצר ע"י העתקה חוזרת של קובץ
+private val NUMBER_SUFFIX_REGEX = Regex("""\s*\(\d+\)""")
+
+// החלת שני השלבים (היפוך סביב " - " והמרת קו תחתון לרווח) על שם הבסיס בלבד - לא על הסיומת
+private fun buildRenamedBase(base: String, convertUnderscoreToSpace: Boolean): String {
+    // שלב 1: היפוך סביב " - " - רק כשיש בדיוק מפריד אחד כזה בשם.
+    // אם יש יותר ממפריד אחד (למשל "01 - אמן - שיר.mp3") אין דרך חד-משמעית
+    // להחליט מה "החלק הראשון" ומה "השני", אז מדלגים על שלב ההיפוך הזה
+    // במקום להציע שם הפוך/שגוי - שלב 2 (קו תחתון) עדיין יכול לחול בנפרד.
+    var newBaseName = base
+    val parts = base.split(" - ")
+    if (parts.size == 2) {
+        newBaseName = "${parts[1]} - ${parts[0]}"
+    }
+
+    // שלב 2: המרת קו תחתון לרווח (אופציונלי)
+    if (convertUnderscoreToSpace && newBaseName.contains('_')) {
+        newBaseName = newBaseName.replace('_', ' ')
+    }
+    return newBaseName
+}
+
 fun scanRenameFolder(
     context: Context,
     uri: Uri,
@@ -4227,8 +4255,14 @@ fun scanRenameFolder(
 ): List<RenameItem> {
     val tree = DocumentFile.fromTreeUri(context, uri) ?: return emptyList()
     val result = mutableListOf<RenameItem>()
+    val children = tree.listFiles()
 
-    tree.listFiles().forEach { file ->
+    // שמות קיימים בתיקייה (בהשוואה בלי רישיות ורווחים מיותרים). משמשים לבדוק אם
+    // הסרת מספר "(N)" תיצור התנגשות. שמות שכבר נבחרו ליעד באותה סריקה נוספים
+    // לסט, כדי ששני קבצים שמתכנסים לאותו שם לא יתנגשו זה בזה.
+    val takenKeys = children.mapNotNull { it.name }.map { normalizeName(it).lowercase() }.toMutableSet()
+
+    children.forEach { file ->
         if (file.isFile) {
             val name = file.name ?: return@forEach
             if (isIgnoredFile(name, ignoreList)) return@forEach
@@ -4238,22 +4272,17 @@ fun scanRenameFolder(
             val baseName = if (hasExtension) name.substring(0, dotIndex) else name
             val extension = if (hasExtension) name.substring(dotIndex) else ""
 
-            // שלב 1: היפוך סביב " - " - רק כשיש בדיוק מפריד אחד כזה בשם.
-            // אם יש יותר ממפריד אחד (למשל "01 - אמן - שיר.mp3") אין דרך חד-משמעית
-            // להחליט מה "החלק הראשון" ומה "השני", אז מדלגים על שלב ההיפוך הזה
-            // במקום להציע שם הפוך/שגוי - שלב 2 (קו תחתון) עדיין יכול לחול בנפרד.
-            var newBaseName = baseName
-            val parts = baseName.split(" - ")
-            if (parts.size == 2) {
-                newBaseName = "${parts[1]} - ${parts[0]}"
-            }
+            // שלב 0: הסרת "(N)" משם הקובץ - רק אם השם המתקבל לא מתנגש בקובץ קיים.
+            // אם מתנגש - משאירים את השם כמו שהוא (עם המספר).
+            val hasNumberSuffix = NUMBER_SUFFIX_REGEX.containsMatchIn(baseName)
+            val strippedBase = normalizeName(baseName.replace(NUMBER_SUFFIX_REGEX, ""))
+            val canStrip = hasNumberSuffix && strippedBase.isNotEmpty() &&
+                normalizeName(buildRenamedBase(strippedBase, convertUnderscoreToSpace) + extension).lowercase() !in takenKeys
 
-            // שלב 2: המרת קו תחתון לרווח (אופציונלי), רק בשם הבסיס - לא בסיומת
-            if (convertUnderscoreToSpace && newBaseName.contains('_')) {
-                newBaseName = newBaseName.replace('_', ' ')
-            }
+            val chosenBase = if (canStrip) strippedBase else baseName
+            val newName = buildRenamedBase(chosenBase, convertUnderscoreToSpace) + extension
+            if (canStrip) takenKeys.add(normalizeName(newName).lowercase())
 
-            val newName = "$newBaseName$extension"
             if (newName != name) {
                 result.add(RenameItem(file, name, newName, mutableStateOf(true)))
             }
