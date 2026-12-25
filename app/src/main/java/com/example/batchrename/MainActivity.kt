@@ -115,21 +115,21 @@ import java.util.concurrent.atomic.AtomicInteger
 
 // ==================== פלטת צבעים (בהיר/כהה) ====================
 internal val Primary = Color(0xFF6C5CE7)
-private val PrimaryDark = Color(0xFF5646C7)
+private val PrimaryDark = Color(0xFF6C5CE7)
 private val Accent = Color(0xFF00CEC9)
 
-private val BgLight = Color(0xFFF3F0FF)
+private val BgLight = Color(0xFFF2F2F7)
 private val CardBgLight = Color(0xFFFFFFFF)
-private val MutedLight = Color(0xFF8A8A9E)
-private val OldChipLight = Color(0xFFF1F1F7)
+private val MutedLight = Color(0xFF8E8E93)
+private val OldChipLight = Color(0xFFE5E5EA)
 private val NewChipLight = Color(0xFFEDE9FE)
 private val WarnChipLight = Color(0xFFFFF3E0)
 private val WarnTextLight = Color(0xFFE67E22)
 
-private val BgDark = Color(0xFF17131F)
-private val CardBgDark = Color(0xFF241E33)
-private val MutedDark = Color(0xFFB8AFD0)
-private val OldChipDark = Color(0xFF3E3658)
+private val BgDark = Color(0xFF000000)
+private val CardBgDark = Color(0xFF1C1C1E)
+private val MutedDark = Color(0xFF98989F)
+private val OldChipDark = Color(0xFF2C2C2E)
 private val NewChipDark = Color(0xFF5A4A94)
 private val WarnChipDark = Color(0xFF4A3420)
 private val WarnTextDark = Color(0xFFFFB74D)
@@ -1556,13 +1556,12 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
         val hasListShowing = (mode == AppMode.RENAME && renameItems.isNotEmpty()) || (mode == AppMode.SORT && sortItems.isNotEmpty()) ||
             (mode == AppMode.TAG && tagItems.isNotEmpty())
         val headerVPad = if (hasListShowing && !searchExpanded) 10.dp else 16.dp
+        val headerFg = if (colors.isDark) Color.White else Color.Black
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .shadow(elevation = 10.dp, shape = RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp))
-                .clip(RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp))
-                .background(HeaderGradient)
+                .background(colors.bg)
                 .padding(horizontal = 18.dp, vertical = headerVPad)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -1574,18 +1573,18 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         if (mode != null) {
                             IconButton(onClick = { mode = null }, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Filled.ArrowBack, contentDescription = "חזרה", tint = Color.White)
+                                Icon(Icons.Filled.ArrowBack, contentDescription = "חזרה", tint = headerFg)
                             }
                             Spacer(modifier = Modifier.width(6.dp))
                         } else {
                             Box(
-                                modifier = Modifier.size(34.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.2f)),
+                                modifier = Modifier.size(34.dp).clip(CircleShape).background(colors.oldChip),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     painter = painterResource(R.drawable.ic_launcher_foreground),
                                     contentDescription = null,
-                                    tint = Color.White,
+                                    tint = Primary,
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
@@ -1602,7 +1601,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                                     AppMode.HISTORY -> "היסטוריית פעולות"
                                     null -> APP_NAME
                                 },
-                                color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold,
+                                color = headerFg, fontSize = 16.sp, fontWeight = FontWeight.Bold,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis
                             )
                             val subtitle = when (mode) {
@@ -1613,11 +1612,11 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                             }
                             if (subtitle != null && !hasListShowing) {
                                 Spacer(modifier = Modifier.height(3.dp))
-                                Surface(shape = RoundedCornerShape(50), color = Color.White.copy(alpha = 0.18f)) {
+                                Surface(shape = RoundedCornerShape(50), color = colors.oldChip) {
                                     Text(
                                         subtitle,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                        color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1
+                                        color = headerFg, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1
                                     )
                                 }
                             }
@@ -1711,78 +1710,60 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
 
                 // ---------- מסך בית ----------
                 null -> {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        // קישוט רקע עדין שממלא את השטח הפנוי למטה, כדי שהמסך לא
-                        // יישאר עם שטח ריק גדול מתחת לתוכן במסכים גבוהים.
-                        Icon(
-                            Icons.Filled.AutoAwesome,
-                            contentDescription = null,
-                            tint = colors.newChip.copy(alpha = if (colors.isDark) 0.35f else 0.55f),
-                            modifier = Modifier.size(300.dp).align(Alignment.BottomCenter).offset(y = 90.dp, x = 60.dp)
+                    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                        Text(
+                            "ברוך הבא",
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(start = 16.dp, top = 8.dp)
+                        )
+                        Text(
+                            "בחר פעולה כדי להתחיל",
+                            fontSize = 15.sp,
+                            color = colors.mutedText,
+                            modifier = Modifier.padding(start = 16.dp, top = 2.dp, bottom = 8.dp)
                         )
 
-                        Column(
-                            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier.size(52.dp).clip(CircleShape).background(TileGradient),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_launcher_foreground),
-                                        contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp)
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(14.dp))
-                                Column {
-                                    Text("ברוך הבא", fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
-                                    Text("בחר פעולה כדי להתחיל", fontSize = 12.sp, color = colors.mutedText)
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(28.dp))
-                            Text("פעולות זמינות", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.mutedText)
-                            Spacer(modifier = Modifier.height(10.dp))
-
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                ActionTile(
-                                    icon = Icons.Filled.LocalOffer,
-                                    title = "תיוג MP3",
-                                    subtitle = "אמן, שיר, אלבום ושנה",
-                                    gradient = Brush.linearGradient(listOf(PrimaryDark, Accent)),
-                                    modifier = Modifier.weight(1f)
-                                ) { mode = AppMode.TAG }
-
-                                ActionTile(
-                                    icon = Icons.Filled.DriveFileRenameOutline,
-                                    title = "שינוי שמות",
-                                    subtitle = "החלפת סדר בשמות קבצים",
-                                    gradient = TileGradient,
-                                    modifier = Modifier.weight(1f)
-                                ) { mode = AppMode.RENAME }
-                            }
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                ActionTile(
-                                    icon = Icons.Filled.LibraryMusic,
-                                    title = "מיון סינגלים",
-                                    subtitle = "מיון שירים לפי תגיות",
-                                    gradient = Brush.linearGradient(listOf(Accent, Primary)),
-                                    modifier = Modifier.weight(1f)
-                                ) { mode = AppMode.SORT }
-
-                                ActionTile(
-                                    icon = Icons.Filled.Translate,
-                                    title = "תרגום שמות",
-                                    subtitle = "מאנגלית לעברית",
-                                    gradient = Brush.linearGradient(listOf(Primary, Accent)),
-                                    modifier = Modifier.weight(1f)
-                                ) { mode = AppMode.TRANSLATE }
-                            }
-
-                            Spacer(modifier = Modifier.height(24.dp))
+                        IosHeader("פעולות")
+                        IosGroup {
+                            IosRow(
+                                icon = Icons.Filled.LocalOffer,
+                                iconBg = IosPurple,
+                                title = "תיוג MP3",
+                                subtitle = "אמן, שיר, אלבום ושנה",
+                                value = null,
+                                onClick = { mode = AppMode.TAG }
+                            )
+                            IosDivider()
+                            IosRow(
+                                icon = Icons.Filled.DriveFileRenameOutline,
+                                iconBg = IosBlue,
+                                title = "שינוי שמות",
+                                subtitle = "החלפת סדר בשמות קבצים",
+                                value = null,
+                                onClick = { mode = AppMode.RENAME }
+                            )
+                            IosDivider()
+                            IosRow(
+                                icon = Icons.Filled.LibraryMusic,
+                                iconBg = IosGreen,
+                                title = "מיון סינגלים",
+                                subtitle = "מיון שירים לפי תגיות",
+                                value = null,
+                                onClick = { mode = AppMode.SORT }
+                            )
+                            IosDivider()
+                            IosRow(
+                                icon = Icons.Filled.Translate,
+                                iconBg = IosOrange,
+                                title = "תרגום שמות",
+                                subtitle = "מאנגלית לעברית",
+                                value = null,
+                                onClick = { mode = AppMode.TRANSLATE }
+                            )
                         }
+                        IosFooter("כל פעולה נשמרת בהיסטוריה, ואפשר לבטל אותה משם")
+                        Spacer(modifier = Modifier.height(24.dp))
                     }
                 }
 
@@ -2022,7 +2003,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
         AnimatedVisibility(visible = undoBatch != null) {
             val batch = undoBatch
             if (batch != null) {
-                Surface(color = colors.cardBg, shadowElevation = 6.dp) {
+                Surface(color = colors.cardBg, shadowElevation = 0.dp) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2056,7 +2037,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
         val showContinue = (mode == AppMode.TAG && hasTagFolder && tagDone) ||
             (mode == AppMode.RENAME && hasRenameFolder && renameDone)
         AnimatedVisibility(visible = showConfirm || showContinue) {
-            Surface(shadowElevation = 12.dp, color = colors.cardBg) {
+            Surface(shadowElevation = 0.dp, color = colors.cardBg) {
                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (mode == AppMode.TAG && showContinue) {
                         ContinueButton("המשך לשינוי שמות", Icons.Filled.DriveFileRenameOutline, !isOperationRunning) {
@@ -2245,7 +2226,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
 fun PreviewDashboardDialog(stats: PreviewStats, onDismiss: () -> Unit, onProceed: () -> Unit) {
     val colors = LocalAppColors.current
     Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = RoundedCornerShape(24.dp), color = colors.cardBg, shadowElevation = 8.dp) {
+        Surface(shape = RoundedCornerShape(12.dp), color = colors.cardBg, shadowElevation = 0.dp) {
             Column(modifier = Modifier.padding(22.dp).fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -2255,7 +2236,7 @@ fun PreviewDashboardDialog(stats: PreviewStats, onDismiss: () -> Unit, onProceed
                         Icon(Icons.Filled.Insights, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
                     }
                     Spacer(modifier = Modifier.width(12.dp))
-                    Text("סיכום לפני ביצוע", fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("סיכום לפני ביצוע", fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 }
                 Spacer(modifier = Modifier.height(18.dp))
 
@@ -2326,7 +2307,7 @@ private fun PreviewStatRow(icon: ImageVector, label: String, value: String, tint
             Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
             Spacer(modifier = Modifier.width(10.dp))
             Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-            Text(value, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = tint)
+            Text(value, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = tint)
         }
     }
 }
@@ -2339,7 +2320,7 @@ fun DuplicatesDialog(entries: List<DupEntry>, onDismiss: () -> Unit, onConfirm: 
     val overwrite = remember(entries) { mutableStateListOf<Boolean>().apply { addAll(entries.map { false }) } }
     val overwriteCount = overwrite.count { it }
     Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = RoundedCornerShape(24.dp), color = colors.cardBg, shadowElevation = 8.dp) {
+        Surface(shape = RoundedCornerShape(12.dp), color = colors.cardBg, shadowElevation = 0.dp) {
             Column(modifier = Modifier.padding(22.dp).fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -2350,7 +2331,7 @@ fun DuplicatesDialog(entries: List<DupEntry>, onDismiss: () -> Unit, onConfirm: 
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
-                        Text("נמצאו קבצים כפולים", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("נמצאו קבצים כפולים", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         Text("${entries.size} קבצים כבר קיימים ביעד", fontSize = 12.sp, color = colors.mutedText)
                     }
                 }
@@ -2421,7 +2402,7 @@ fun EmptyFoldersDialog(folders: List<DocumentFile>, onDismiss: () -> Unit, onCon
     val checkedStates = remember(folders) { folders.map { mutableStateOf(true) } }
     val selectedCount = checkedStates.count { it.value }
     Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = RoundedCornerShape(24.dp), color = colors.cardBg, shadowElevation = 8.dp) {
+        Surface(shape = RoundedCornerShape(12.dp), color = colors.cardBg, shadowElevation = 0.dp) {
             Column(modifier = Modifier.padding(22.dp).fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -2432,7 +2413,7 @@ fun EmptyFoldersDialog(folders: List<DocumentFile>, onDismiss: () -> Unit, onCon
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
-                        Text("תיקיות מקור התרוקנו", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("תיקיות מקור התרוקנו", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         Text(
                             if (folders.size == 1) "כל הקבצים הועברו ממנה" else "כל הקבצים הועברו מהן",
                             fontSize = 12.sp, color = colors.mutedText
@@ -2499,7 +2480,7 @@ fun OperationProgressDialog(title: String, progress: Pair<Int, Int>, onStop: (()
         onDismissRequest = { },
         properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)
     ) {
-        Surface(shape = RoundedCornerShape(24.dp), color = colors.cardBg, shadowElevation = 8.dp) {
+        Surface(shape = RoundedCornerShape(12.dp), color = colors.cardBg, shadowElevation = 0.dp) {
             Column(
                 modifier = Modifier.padding(26.dp).fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -2518,7 +2499,7 @@ fun OperationProgressDialog(title: String, progress: Pair<Int, Int>, onStop: (()
                     }
                 }
                 Spacer(modifier = Modifier.height(16.dp))
-                Text(title, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center)
+                Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     if (total > 0) "$done מתוך $total" else "מתחיל...",
@@ -2551,12 +2532,13 @@ fun OperationProgressDialog(title: String, progress: Pair<Int, Int>, onStop: (()
 
 @Composable
 fun HeaderIconButton(icon: ImageVector, description: String, onClick: () -> Unit) {
+    val hc = LocalAppColors.current
     Box(
-        modifier = Modifier.padding(start = 4.dp).size(36.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f)),
+        modifier = Modifier.padding(start = 4.dp).size(36.dp).clip(CircleShape).background(hc.oldChip),
         contentAlignment = Alignment.Center
     ) {
         IconButton(onClick = onClick, modifier = Modifier.size(36.dp)) {
-            Icon(icon, contentDescription = description, tint = Color.White, modifier = Modifier.size(18.dp))
+            Icon(icon, contentDescription = description, tint = Primary, modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -2573,7 +2555,7 @@ fun ActionTile(
     val colors = LocalAppColors.current
     // גובה נקבע לפי התוכן (ולא ריבוע קשיח) - כדי שהטקסט לעולם לא ייחתך גם
     // בגדלי גופן גדולים יותר (הגדרות נגישות) או שמות ארוכים יותר.
-    Surface(onClick = onClick, shape = RoundedCornerShape(24.dp), color = colors.cardBg, shadowElevation = 4.dp, modifier = modifier) {
+    Surface(onClick = onClick, shape = RoundedCornerShape(12.dp), color = colors.cardBg, shadowElevation = 0.dp, modifier = modifier) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -2583,7 +2565,7 @@ fun ActionTile(
             }
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                title, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center,
+                title, fontSize = 14.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
                 maxLines = 2, overflow = TextOverflow.Ellipsis, softWrap = true
             )
             Spacer(modifier = Modifier.height(3.dp))
@@ -2645,7 +2627,7 @@ fun EmptyFolderPrompt(
                 Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(42.dp))
             }
             Spacer(modifier = Modifier.height(20.dp))
-            Text(title, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center)
+            Text(title, fontSize = 19.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 description, fontSize = 13.sp, color = colors.mutedText, textAlign = TextAlign.Center,
@@ -2653,7 +2635,7 @@ fun EmptyFolderPrompt(
             )
             Spacer(modifier = Modifier.height(24.dp))
 
-            Surface(onClick = onClick, shape = RoundedCornerShape(50), color = Primary, shadowElevation = 6.dp) {
+            Surface(onClick = onClick, shape = RoundedCornerShape(50), color = Primary, shadowElevation = 0.dp) {
                 Row(
                     modifier = Modifier.padding(horizontal = 28.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -2666,7 +2648,7 @@ fun EmptyFolderPrompt(
 
             if (tip != null) {
                 Spacer(modifier = Modifier.height(22.dp))
-                Surface(shape = RoundedCornerShape(14.dp), color = colors.cardBg, shadowElevation = 1.dp, modifier = Modifier.padding(horizontal = 28.dp)) {
+                Surface(shape = RoundedCornerShape(14.dp), color = colors.cardBg, shadowElevation = 0.dp, modifier = Modifier.padding(horizontal = 28.dp)) {
                     Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.Lightbulb, contentDescription = null, tint = colors.warnText, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(8.dp))
@@ -2682,27 +2664,29 @@ fun EmptyFolderPrompt(
 @Composable
 fun HeaderSearchField(value: String, placeholder: String, onChange: (String) -> Unit) {
     val focusRequester = remember { FocusRequester() }
+    val hc = LocalAppColors.current
+    val hfg = if (hc.isDark) Color.White else Color.Black
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
-    Surface(shape = RoundedCornerShape(14.dp), color = Color.White.copy(alpha = 0.16f), modifier = Modifier.fillMaxWidth()) {
+    Surface(shape = RoundedCornerShape(14.dp), color = hc.oldChip, modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Filled.Search, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+            Icon(Icons.Filled.Search, contentDescription = null, tint = hc.mutedText, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(8.dp))
             BasicTextField(
                 value = value,
                 onValueChange = onChange,
                 singleLine = true,
-                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, color = Color.White),
-                cursorBrush = androidx.compose.ui.graphics.SolidColor(Color.White),
+                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, color = hfg),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(Primary),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 modifier = Modifier.weight(1f).padding(vertical = 12.dp).focusRequester(focusRequester),
                 decorationBox = { innerTextField ->
                     Box {
                         if (value.isEmpty()) {
-                            Text(placeholder, fontSize = 14.sp, color = Color.White.copy(alpha = 0.7f))
+                            Text(placeholder, fontSize = 14.sp, color = hc.mutedText)
                         }
                         innerTextField()
                     }
@@ -2710,7 +2694,7 @@ fun HeaderSearchField(value: String, placeholder: String, onChange: (String) -> 
             )
             if (value.isNotEmpty()) {
                 IconButton(onClick = { onChange("") }, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Filled.Close, contentDescription = "נקה", tint = Color.White, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Filled.Close, contentDescription = "נקה", tint = hc.mutedText, modifier = Modifier.size(16.dp))
                 }
             }
         }
@@ -2721,7 +2705,7 @@ fun HeaderSearchField(value: String, placeholder: String, onChange: (String) -> 
 @Composable
 fun RenameOptionsRow(underscoreToSpace: Boolean, onToggle: (Boolean) -> Unit) {
     val colors = LocalAppColors.current
-    Surface(shape = RoundedCornerShape(14.dp), color = colors.cardBg, shadowElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+    Surface(shape = RoundedCornerShape(14.dp), color = colors.cardBg, shadowElevation = 0.dp, modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -2775,13 +2759,13 @@ fun SelectAllRow(checkedCount: Int, total: Int, allSelected: Boolean, onToggle: 
 fun ConfirmButton(label: String, enabled: Boolean, onClick: () -> Unit) {
     val colors = LocalAppColors.current
     Surface(
-        onClick = onClick, enabled = enabled, shape = RoundedCornerShape(16.dp),
+        onClick = onClick, enabled = enabled, shape = RoundedCornerShape(12.dp),
         color = if (enabled) Primary else colors.mutedText.copy(alpha = 0.3f), modifier = Modifier.fillMaxWidth()
     ) {
         Row(modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White)
             Spacer(modifier = Modifier.width(8.dp))
-            Text(label, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+            Text(label, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
         }
     }
 }
@@ -2823,7 +2807,7 @@ fun SkeletonCard() {
         animationSpec = infiniteRepeatable(animation = tween(750, easing = LinearEasing), repeatMode = RepeatMode.Reverse),
         label = "skeletonAlpha"
     )
-    Surface(shape = RoundedCornerShape(16.dp), color = colors.cardBg, shadowElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+    Surface(shape = RoundedCornerShape(12.dp), color = colors.cardBg, shadowElevation = 0.dp, modifier = Modifier.fillMaxWidth()) {
         Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(modifier = Modifier.size(22.dp).clip(RoundedCornerShape(5.dp)).background(colors.mutedText.copy(alpha = alpha * 0.3f)))
             Spacer(modifier = Modifier.width(10.dp))
@@ -2910,7 +2894,7 @@ fun FileRenameCard(item: RenameItem, haptics: androidx.compose.ui.hapticfeedback
     val colors = LocalAppColors.current
     Surface(
         onClick = { item.checked.value = !item.checked.value; haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
-        shape = RoundedCornerShape(16.dp), color = colors.cardBg, shadowElevation = 1.dp,
+        shape = RoundedCornerShape(12.dp), color = colors.cardBg, shadowElevation = 0.dp,
         modifier = Modifier.fillMaxWidth().animateContentSize()
     ) {
         Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2948,7 +2932,7 @@ fun SortCard(
     }
     Surface(
         onClick = { item.checked.value = !item.checked.value; haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
-        shape = RoundedCornerShape(16.dp), color = colors.cardBg, shadowElevation = 1.dp,
+        shape = RoundedCornerShape(12.dp), color = colors.cardBg, shadowElevation = 0.dp,
         modifier = Modifier.fillMaxWidth().animateContentSize()
     ) {
         Row(modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -3011,9 +2995,9 @@ fun SortDestDialog(
         (folders ?: emptyList()).filter { q.isEmpty() || it.artist.contains(q, ignoreCase = true) }.take(80)
     }
     Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = RoundedCornerShape(24.dp), color = colors.cardBg, shadowElevation = 8.dp) {
+        Surface(shape = RoundedCornerShape(12.dp), color = colors.cardBg, shadowElevation = 0.dp) {
             Column(modifier = Modifier.padding(18.dp).fillMaxWidth()) {
-                Text("יעד לשיר", fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
+                Text("יעד לשיר", fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 Text(item.fileName, fontSize = 12.sp, color = colors.mutedText, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(modifier = Modifier.height(10.dp))
                 DestOptionRow(Icons.Filled.Refresh, "לפי ההגדרות", "ברירת המחדל לשיר הזה", current == null) { onPick(null) }
@@ -3116,7 +3100,7 @@ fun TagCard(
     val reason = item.formatIssue ?: suspicionOf(artist)
     Surface(
         onClick = { item.checked.value = !item.checked.value; haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
-        shape = RoundedCornerShape(16.dp), color = colors.cardBg, shadowElevation = 1.dp,
+        shape = RoundedCornerShape(12.dp), color = colors.cardBg, shadowElevation = 0.dp,
         modifier = Modifier.fillMaxWidth().animateContentSize()
     ) {
         Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.Top) {
@@ -3280,7 +3264,7 @@ fun EditableNameRow(label: String, state: MutableState<String>) {
 fun ContinueButton(label: String, icon: ImageVector, enabled: Boolean, onClick: () -> Unit) {
     val colors = LocalAppColors.current
     Surface(
-        onClick = onClick, enabled = enabled, shape = RoundedCornerShape(16.dp),
+        onClick = onClick, enabled = enabled, shape = RoundedCornerShape(12.dp),
         color = if (enabled) Primary else colors.mutedText.copy(alpha = 0.3f),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -3290,12 +3274,19 @@ fun ContinueButton(label: String, icon: ImageVector, enabled: Boolean, onClick: 
         ) {
             Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
             Spacer(modifier = Modifier.width(8.dp))
-            Text(label, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+            Text(label, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
         }
     }
 }
 
-// ==================== מסך הגדרות ====================
+// ==================== מסך הגדרות (סגנון רשימה מקובצת) ====================
+private val IosBlue = Color(0xFF0A84FF)
+private val IosGreen = Color(0xFF30D158)
+private val IosOrange = Color(0xFFFF9F0A)
+private val IosPurple = Color(0xFFBF5AF2)
+private val IosRed = Color(0xFFFF453A)
+private val IosGray = Color(0xFF8E8E93)
+
 @Composable
 fun SettingsScreen(
     context: Context,
@@ -3316,182 +3307,181 @@ fun SettingsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(colors.bg)
             .verticalScroll(rememberScrollState())
-            .padding(start = 20.dp, end = 20.dp, bottom = 48.dp)
+            .padding(bottom = 40.dp)
     ) {
-        Spacer(modifier = Modifier.height(24.dp))
-        Text("הגדרות", fontSize = 34.sp, fontWeight = FontWeight.Bold)
         Text(
-            "כאן קובעים איך האפליקציה מסדרת את הקבצים שלך",
-            fontSize = 15.sp,
-            color = colors.mutedText,
-            modifier = Modifier.padding(top = 6.dp)
+            "הגדרות",
+            fontSize = 34.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 4.dp)
         )
-        Spacer(modifier = Modifier.height(32.dp))
 
-        SettingsSection(title = "תיקיות", description = "לאן הקבצים נשמרים אחרי המיון") {
-            SettingsCard {
-                SettingsItem(
-                    icon = Icons.Filled.AccountTree,
-                    title = "תיקיית הבסיס",
-                    subtitle = "נפתחת אוטומטית בכל מיון של סינגלים",
-                    value = defaultRootName ?: if (defaultRoot == null) "לא נבחרה" else "נבחרה",
-                    onClick = onPickDefaultRoot
-                )
-                SettingsDivider()
-                SettingsItem(
-                    icon = Icons.Filled.FolderSpecial,
-                    title = "תיקייה לאמנים בלי תיקייה",
-                    subtitle = "שירים של אמנים שאין להם תיקייה יישמרו כאן",
-                    value = fallbackName ?: "לא נבחרה",
-                    onClick = onPickFallbackDir,
-                    onClear = if (fallbackName != null) onClearFallbackDir else null
-                )
-            }
-        }
-
-        SettingsSection(
-            title = "אמנים מאושרים",
-            description = "שמות של אמן אחד שמכילים מילה נוספת, למשל ארי וויס. הם לא יסומנו כחשודים בתיוג"
-        ) {
-            ApprovedArtistsSection(context)
-        }
-
-        SettingsSection(
-            title = "קבצים שמתעלמים מהם",
-            description = "קבצים ששמם מכיל אחת מהמילים האלה ידולגו בכל סריקה"
-        ) {
-            IgnoreListSection(context)
-        }
-
-        SettingsSection(title = "ניקוי", description = "מה קורה לתיקיות שהתרוקנו") {
-            AutoCleanupSection(context)
-        }
-
-        StorageStatsSection(context)
-        Spacer(modifier = Modifier.height(32.dp))
-
-        SettingsSection(title = "מראה", description = "בחרי את המראה שנוח לך") {
-            SettingsCard {
-                ThemeSelector(context = context, themeModeState = themeModeState)
-            }
-        }
-    }
-}
-
-// כותרת של קבוצת הגדרות: כותרת גדולה, תיאור קצר ואז התוכן
-@Composable
-private fun SettingsSection(
-    title: String,
-    description: String?,
-    content: @Composable () -> Unit
-) {
-    val colors = LocalAppColors.current
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Text(title, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-        if (description != null) {
-            Text(
-                description,
-                fontSize = 13.sp,
-                color = colors.mutedText,
-                lineHeight = 18.sp,
-                modifier = Modifier.padding(top = 4.dp)
+        IosHeader("תיקיות")
+        IosGroup {
+            IosRow(
+                icon = Icons.Filled.AccountTree,
+                iconBg = IosBlue,
+                title = "תיקיית הבסיס",
+                value = defaultRootName ?: if (defaultRoot == null) "לא נבחרה" else "נבחרה",
+                onClick = onPickDefaultRoot
+            )
+            IosDivider()
+            IosRow(
+                icon = Icons.Filled.FolderSpecial,
+                iconBg = IosOrange,
+                title = "תיקייה לאמנים בלי תיקייה",
+                value = fallbackName ?: "לא נבחרה",
+                onClick = onPickFallbackDir,
+                onClear = if (fallbackName != null) onClearFallbackDir else null
             )
         }
-        Spacer(modifier = Modifier.height(14.dp))
+        IosFooter("תיקיית הבסיס נפתחת אוטומטית בכל מיון של סינגלים. שירים של אמנים בלי תיקייה יישמרו בתיקייה השנייה")
+
+        IosHeader("אמנים מאושרים")
+        ApprovedArtistsSection(context)
+        IosFooter("שמות של אמן אחד שמכילים מילה נוספת, למשל ארי וויס. הם לא יסומנו כחשודים בתיוג")
+
+        IosHeader("קבצים שמתעלמים מהם")
+        IgnoreListSection(context)
+        IosFooter("קבצים ששמם מכיל אחת מהמילים האלה ידולגו בכל סריקה")
+
+        IosHeader("ניקוי")
+        AutoCleanupSection(context)
+
+        IosHeader("מראה")
+        IosGroup {
+            ThemeSegmented(context = context, themeModeState = themeModeState)
+        }
+        IosFooter("אוטומטי עוקב אחרי מצב התאורה של הטלפון")
+
+        StorageStatsSection(context)
+        Spacer(modifier = Modifier.height(24.dp))
+    }
+}
+
+// כותרת קטנה ואפורה מעל קבוצה, כמו ברשימות iOS
+@Composable
+private fun IosHeader(text: String) {
+    val colors = LocalAppColors.current
+    Text(
+        text,
+        fontSize = 13.sp,
+        color = colors.mutedText,
+        modifier = Modifier.padding(start = 32.dp, end = 32.dp, top = 24.dp, bottom = 6.dp)
+    )
+}
+
+// הערה קטנה מתחת לקבוצה
+@Composable
+private fun IosFooter(text: String) {
+    val colors = LocalAppColors.current
+    Text(
+        text,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        color = colors.mutedText,
+        modifier = Modifier.padding(start = 32.dp, end = 32.dp, top = 6.dp)
+    )
+}
+
+// קבוצה: כרטיס לבן עם פינות מעוגלות, שמכיל שורות
+@Composable
+fun IosGroup(content: @Composable () -> Unit) {
+    val colors = LocalAppColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.cardBg)
+    ) {
         content()
     }
-    Spacer(modifier = Modifier.height(32.dp))
 }
 
-// כרטיס מעוגל שמכיל שורות
+// שורה בקבוצה: ריבוע צבעוני עם אייקון, כותרת, ערך נוכחי וחץ (או כפתור הסרה)
 @Composable
-private fun SettingsCard(content: @Composable () -> Unit) {
-    val colors = LocalAppColors.current
-    Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = colors.cardBg,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(vertical = 6.dp)) { content() }
-    }
-}
-
-// שורה לחיצה: אייקון, כותרת, תיאור, ערך נוכחי וחץ (או כפתור הסרה)
-@Composable
-private fun SettingsItem(
+private fun IosRow(
     icon: ImageVector,
+    iconBg: Color,
     title: String,
-    subtitle: String,
     value: String?,
     onClick: () -> Unit,
-    onClear: (() -> Unit)? = null
+    onClear: (() -> Unit)? = null,
+    subtitle: String? = null
 ) {
     val colors = LocalAppColors.current
     Surface(onClick = onClick, color = Color.Transparent, modifier = Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(46.dp)
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(Primary.copy(alpha = 0.12f)),
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(iconBg),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(icon, contentDescription = null, tint = Primary, modifier = Modifier.size(22.dp))
+                Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
             }
-            Spacer(modifier = Modifier.width(16.dp))
+            Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(subtitle, fontSize = 13.sp, color = colors.mutedText, lineHeight = 18.sp)
-                if (value != null) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        value,
-                        fontSize = 13.sp,
-                        color = Primary,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                Text(title, fontSize = 17.sp)
+                if (subtitle != null) {
+                    Text(subtitle, fontSize = 13.sp, color = colors.mutedText, lineHeight = 17.sp)
                 }
             }
-            Spacer(modifier = Modifier.width(8.dp))
+            if (value != null) {
+                Text(
+                    value,
+                    fontSize = 16.sp,
+                    color = colors.mutedText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 150.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+            }
             if (onClear != null) {
-                IconButton(onClick = onClear) {
-                    Icon(Icons.Filled.Close, contentDescription = "הסר", tint = colors.mutedText)
+                IconButton(onClick = onClear, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Filled.Close, contentDescription = "הסר", tint = colors.mutedText, modifier = Modifier.size(18.dp))
                 }
             } else {
-                Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = colors.mutedText)
+                Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = colors.mutedText, modifier = Modifier.size(20.dp))
             }
         }
     }
 }
 
-// קו מפריד שמתחיל אחרי האייקון
+// קו מפריד דק שמתחיל אחרי הריבוע הצבעוני
 @Composable
-private fun SettingsDivider() {
+fun IosDivider() {
     val colors = LocalAppColors.current
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 80.dp, end = 18.dp)
-            .height(1.dp)
-            .background(colors.newChip)
+            .padding(start = 58.dp)
+            .height(0.5.dp)
+            .background(colors.oldChip)
     )
 }
 
-// בחירת ערכת נושא: שלושה כפתורים גדולים באותה שורה
+// בורר ערכת נושא בסגנון iOS: מסלול אפור ושלוש אפשרויות, והנבחרת בלבן
 @Composable
-private fun ThemeSelector(context: Context, themeModeState: MutableState<String>) {
+private fun ThemeSegmented(context: Context, themeModeState: MutableState<String>) {
     val colors = LocalAppColors.current
     val options = listOf("system" to "אוטומטי", "light" to "בהיר", "dark" to "כהה")
     Row(
-        modifier = Modifier.fillMaxWidth().padding(10.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(12.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(colors.oldChip)
+            .padding(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         options.forEach { option ->
             val key = option.first
@@ -3502,19 +3492,19 @@ private fun ThemeSelector(context: Context, themeModeState: MutableState<String>
                     themeModeState.value = key
                     AppPrefs.setThemeMode(context, key)
                 },
-                shape = RoundedCornerShape(18.dp),
-                color = if (selected) Primary else colors.newChip,
+                shape = RoundedCornerShape(7.dp),
+                color = if (selected) colors.cardBg else Color.Transparent,
                 modifier = Modifier.weight(1f)
             ) {
                 Box(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 15.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         label,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (selected) Color.White else colors.mutedText
+                        fontSize = 14.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) (if (colors.isDark) Color.White else Color.Black) else colors.mutedText
                     )
                 }
             }
@@ -3581,7 +3571,7 @@ fun StorageStatsSection(context: Context) {
             )
         }
         Spacer(modifier = Modifier.height(10.dp))
-        Surface(shape = RoundedCornerShape(16.dp), color = colors.cardBg, shadowElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+        Surface(shape = RoundedCornerShape(12.dp), color = colors.cardBg, shadowElevation = 0.dp, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -3609,7 +3599,7 @@ fun StorageStatsSection(context: Context) {
             }
         }
     } else {
-        Surface(shape = RoundedCornerShape(16.dp), color = colors.cardBg, shadowElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+        Surface(shape = RoundedCornerShape(12.dp), color = colors.cardBg, shadowElevation = 0.dp, modifier = Modifier.fillMaxWidth()) {
             Text("לא ניתן לקרוא נתוני אחסון", fontSize = 12.sp, color = colors.mutedText, modifier = Modifier.padding(14.dp))
         }
     }
@@ -3639,7 +3629,7 @@ fun StorageStatsSection(context: Context) {
             )
         }
         Spacer(modifier = Modifier.height(10.dp))
-        Surface(shape = RoundedCornerShape(16.dp), color = colors.cardBg, shadowElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+        Surface(shape = RoundedCornerShape(12.dp), color = colors.cardBg, shadowElevation = 0.dp, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -3663,7 +3653,7 @@ fun StorageStatsSection(context: Context) {
             }
         }
     } else {
-        Surface(shape = RoundedCornerShape(16.dp), color = colors.cardBg, shadowElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+        Surface(shape = RoundedCornerShape(12.dp), color = colors.cardBg, shadowElevation = 0.dp, modifier = Modifier.fillMaxWidth()) {
             Text("לא זוהה כרטיס זיכרון חיצוני במכשיר", fontSize = 12.sp, color = colors.mutedText, modifier = Modifier.padding(14.dp))
         }
     }
@@ -3673,7 +3663,7 @@ fun StorageStatsSection(context: Context) {
 @Composable
 private fun StorageStatCard(icon: ImageVector, label: String, value: String, tint: Color, modifier: Modifier = Modifier) {
     val colors = LocalAppColors.current
-    Surface(shape = RoundedCornerShape(16.dp), color = colors.cardBg, shadowElevation = 1.dp, modifier = modifier) {
+    Surface(shape = RoundedCornerShape(12.dp), color = colors.cardBg, shadowElevation = 0.dp, modifier = modifier) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(modifier = Modifier.size(28.dp).clip(CircleShape).background(colors.newChip), contentAlignment = Alignment.Center) {
@@ -3683,7 +3673,7 @@ private fun StorageStatCard(icon: ImageVector, label: String, value: String, tin
                 Text(label, fontSize = 12.sp, color = colors.mutedText)
             }
             Spacer(modifier = Modifier.height(6.dp))
-            Text(value, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+            Text(value, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -3693,37 +3683,22 @@ private fun formatBytes(bytes: Long): String {
     return if (gb >= 1) String.format(Locale.US, "%.1fGB", gb) else "${bytes / (1024 * 1024)}MB"
 }
 
-// הסבר ניקוי: האפליקציה לא מוחקת תיקיות לבד. אחרי מיון שבו תיקייה התרוקנה, היא מציעה למחוק אותה
+// ניקוי: האפליקציה לא מוחקת תיקיות לבד, רק מציעה אחרי מיון
 @Composable
 fun AutoCleanupSection(context: Context) {
-    val colors = LocalAppColors.current
-    SettingsCard {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(Primary.copy(alpha = 0.12f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Filled.FolderDelete, contentDescription = null, tint = Primary, modifier = Modifier.size(22.dp))
-            }
-            Spacer(modifier = Modifier.width(16.dp))
-            Text(
-                "כשתיקייה מתרוקנת לגמרי אחרי מיון, האפליקציה תשאל אם למחוק אותה. היא לעולם לא תמחק בלי אישור",
-                fontSize = 13.sp,
-                color = colors.mutedText,
-                lineHeight = 18.sp,
-                modifier = Modifier.weight(1f)
-            )
-        }
+    IosGroup {
+        IosRow(
+            icon = Icons.Filled.FolderDelete,
+            iconBg = IosRed,
+            title = "מחיקת תיקיות ריקות",
+            value = "אחרי מיון",
+            onClick = { }
+        )
     }
+    IosFooter("כשתיקייה מתרוקנת לגמרי אחרי מיון, האפליקציה תשאל אם למחוק אותה. היא לעולם לא תמחק בלי אישור")
 }
 
-// רשימה ניתנת לעריכה: שדה הוספה, וכל פריט בשורה משלו עם כפתור הסרה
+// רשימה ניתנת לעריכה בסגנון iOS: שדה הוספה בראש הקבוצה, וכל פריט בשורה משלו עם "הסר"
 @Composable
 private fun PreferenceListEditor(
     placeholder: String,
@@ -3736,76 +3711,74 @@ private fun PreferenceListEditor(
     var items by remember { mutableStateOf(load()) }
     var input by remember { mutableStateOf("") }
 
-    SettingsCard {
-        Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = colors.newChip,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    BasicTextField(
-                        value = input,
-                        onValueChange = { input = it },
-                        singleLine = true,
-                        textStyle = androidx.compose.ui.text.TextStyle(
-                            fontSize = 15.sp,
-                            color = if (colors.isDark) Color.White else Color.Black
-                        ),
-                        cursorBrush = androidx.compose.ui.graphics.SolidColor(Primary),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 15.dp),
-                        decorationBox = { innerTextField ->
-                            Box {
-                                if (input.isEmpty()) {
-                                    Text(placeholder, fontSize = 15.sp, color = colors.mutedText)
-                                }
-                                innerTextField()
-                            }
+    IosGroup {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BasicTextField(
+                value = input,
+                onValueChange = { input = it },
+                singleLine = true,
+                textStyle = androidx.compose.ui.text.TextStyle(
+                    fontSize = 17.sp,
+                    color = if (colors.isDark) Color.White else Color.Black
+                ),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(Primary),
+                modifier = Modifier.weight(1f).padding(vertical = 10.dp),
+                decorationBox = { innerTextField ->
+                    Box {
+                        if (input.isEmpty()) {
+                            Text(placeholder, fontSize = 17.sp, color = colors.mutedText)
                         }
-                    )
-                }
-                Spacer(modifier = Modifier.width(10.dp))
-                Surface(
-                    onClick = {
-                        val v = normalize(input.trim())
-                        if (v.isNotEmpty() && items.none { it.equals(v, ignoreCase = true) }) {
-                            items = items + v
-                            save(items)
-                            input = ""
-                        }
-                    },
-                    shape = RoundedCornerShape(18.dp),
-                    color = Primary,
-                    modifier = Modifier.size(54.dp)
-                ) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.Add, contentDescription = "הוסף", tint = Color.White)
+                        innerTextField()
                     }
                 }
+            )
+            Surface(
+                onClick = {
+                    val v = normalize(input.trim())
+                    if (v.isNotEmpty() && items.none { it.equals(v, ignoreCase = true) }) {
+                        items = items + v
+                        save(items)
+                        input = ""
+                    }
+                },
+                color = Color.Transparent
+            ) {
+                Text(
+                    "הוסף",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Primary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                )
             }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            if (items.isEmpty()) {
-                Text(emptyText, fontSize = 13.sp, color = colors.mutedText, modifier = Modifier.padding(vertical = 4.dp))
-            } else {
-                items.forEach { entry ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(colors.newChip)
-                            .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(entry, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                        IconButton(onClick = {
+        }
+        if (items.isEmpty()) {
+            IosDivider()
+            Text(
+                emptyText,
+                fontSize = 15.sp,
+                color = colors.mutedText,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+            )
+        } else {
+            items.forEach { entry ->
+                IosDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(entry, fontSize = 17.sp, modifier = Modifier.weight(1f))
+                    Surface(
+                        onClick = {
                             items = items.filter { it != entry }
                             save(items)
-                        }) {
-                            Icon(Icons.Filled.Close, contentDescription = "הסר", tint = colors.mutedText, modifier = Modifier.size(18.dp))
-                        }
+                        },
+                        color = Color.Transparent
+                    ) {
+                        Text("הסר", fontSize = 15.sp, color = IosRed)
                     }
                 }
             }
@@ -3818,7 +3791,7 @@ private fun PreferenceListEditor(
 fun IgnoreListSection(context: Context) {
     PreferenceListEditor(
         placeholder = "למשל: .tmp או demo",
-        emptyText = "עדיין לא הוספת חריגים",
+        emptyText = "אין חריגים",
         load = { AppPrefs.getIgnoreList(context) },
         normalize = { it },
         save = { AppPrefs.setIgnoreList(context, it) }
@@ -3830,7 +3803,7 @@ fun IgnoreListSection(context: Context) {
 fun ApprovedArtistsSection(context: Context) {
     PreferenceListEditor(
         placeholder = "למשל: ארי וויס",
-        emptyText = "עדיין לא הוספת אמנים",
+        emptyText = "אין אמנים מאושרים",
         load = { AppPrefs.getApprovedArtists(context) },
         normalize = { normalizeName(it) },
         save = { AppPrefs.setApprovedArtists(context, it) }
@@ -4053,7 +4026,7 @@ fun HistoryRow(
     }
 
     Surface(
-        shape = RoundedCornerShape(14.dp), color = colors.cardBg, shadowElevation = 1.dp,
+        shape = RoundedCornerShape(14.dp), color = colors.cardBg, shadowElevation = 0.dp,
         border = BorderStroke(1.5.dp, Primary.copy(alpha = if (colors.isDark) 0.65f else 0.45f)),
         modifier = Modifier.fillMaxWidth().animateContentSize()
     ) {
