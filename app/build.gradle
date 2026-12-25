@@ -11,9 +11,9 @@ android {
         applicationId "com.example.batchrename"
         minSdk 26
         targetSdk 34
-        // עולה בכל בנייה ב-GitHub, כדי שההתקנה תמיד תיחשב עדכון
-        // בנייה ב-GitHub: מספר הריצה. בנייה מקומית: זמן ה-Unix בשניות, כך שתמיד גבוה מהגרסה הקודמת
-        versionCode System.getenv("GITHUB_RUN_NUMBER") != null ? Integer.parseInt(System.getenv("GITHUB_RUN_NUMBER")) : (int) (System.currentTimeMillis() / 1000L)
+        // קוד הגרסה = זמן הבנייה בשניות מאז 1970. תמיד עולה, גם אם הריפו נוצר מחדש
+        // (מספר הריצה של GitHub מתאפס ואז ההתקנה נחסמת כ"גרסה ישנה").
+        versionCode (int) (System.currentTimeMillis() / 1000L)
         versionName "1.0"
     }
 
