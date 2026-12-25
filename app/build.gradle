@@ -13,7 +13,7 @@ android {
         targetSdk 34
         // קוד הגרסה = זמן הבנייה בשניות מאז 1970. תמיד עולה, גם אם הריפו נוצר מחדש
         // (מספר הריצה של GitHub מתאפס ואז ההתקנה נחסמת כ"גרסה ישנה").
-        versionCode (int) (System.currentTimeMillis() / 1000L)
+        versionCode = (int) (System.currentTimeMillis() / 1000L)
         versionName "1.0"
     }
 
