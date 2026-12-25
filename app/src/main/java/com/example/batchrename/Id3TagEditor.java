@@ -93,12 +93,58 @@ public final class Id3TagEditor {
         byte[] body = readUpTo(in, size);
         if (body.length < size) throw new IOException("התגית קטועה");
 
-        if ((flags & 0x80) != 0 && major < 4) {
-            body = deUnsync(body);
-        }
+        boolean hasExt = major >= 3 && (flags & 0x40) != 0;
+        boolean globalUnsync = (flags & 0x80) != 0 && major < 4;
 
+        // תיקון: לא מנחשים גודל פריים לפי כל פריים בנפרד. מנסים פירוש אחד שלם לכל התגית,
+        // ומקבלים רק פירוש שמסתיים נקי. אם אף אחד לא מתאים - זורקים שגיאה והקובץ לא נגע.
+        List<Frame> frames = null;
+        IOException err = null;
+        if (major == 4) {
+            // v2.4: גודל פריים אמור להיות סינקסייף; חלק מהכלים כתבו מספר רגיל
+            for (boolean ss : new boolean[]{true, false}) {
+                try {
+                    frames = parseFrames(body, major, hasExt, ss, false);
+                    break;
+                } catch (IOException e) {
+                    err = e;
+                }
+            }
+        } else if (globalUnsync) {
+            // v2.2/2.3 עם unsynchronisation: גדלי הפריימים נספרים על הבתים אחרי ההמרה,
+            // לכן מפענחים את הגוף הגולמי ומבטלים המרה רק בתוך כל פריים.
+            try {
+                frames = parseFrames(body, major, hasExt, false, true);
+            } catch (IOException e) {
+                err = e;
+            }
+            if (frames == null) {
+                try {
+                    frames = parseFrames(deUnsync(body), major, hasExt, false, false);
+                } catch (IOException e) {
+                    err = e;
+                }
+            }
+        } else {
+            try {
+                frames = parseFrames(body, major, hasExt, false, false);
+            } catch (IOException e) {
+                err = e;
+            }
+        }
+        if (frames == null) throw (err != null ? err : new IOException("תגית לא ניתנת לפענוח"));
+        return new TagInfo(true, major, frames, audioStart);
+    }
+
+    /**
+     * מפענח את פריימי התגית מגוף התגית. synchsafeSizes מכריע איך נקראים גדלי פריימים (v2.4),
+     * perFrameDeunsync מבטל המרה בתוך כל פריים (v2.3 עם דגל unsync כללי).
+     * זורק IOException אם הפענוח לא מסתיים נקי - כך שלא כותבים על בסיס פענוח לא בטוח.
+     */
+    private static List<Frame> parseFrames(byte[] body, int major, boolean hasExt,
+                                           boolean synchsafeSizes, boolean perFrameDeunsync) throws IOException {
         int pos = 0;
-        if (major >= 3 && (flags & 0x40) != 0) {
+        if (hasExt) {
             // כותרת מורחבת - מדלגים עליה (לא נשמרת בתגית החדשה)
             if (body.length < 4) throw new IOException("כותרת מורחבת פגומה");
             int ext = major == 3 ? (be32(body, 0) + 4) : synchsafe(body, 0);
@@ -115,7 +161,7 @@ public final class Id3TagEditor {
                 for (int i = pos; i < body.length; i++) {
                     if (body[i] != 0) throw new IOException("תגית עם מידע לא צפוי אחרי הפריימים");
                 }
-                break;
+                return frames;
             }
             StringBuilder idb = new StringBuilder(idLen);
             for (int i = 0; i < idLen; i++) {
@@ -130,7 +176,8 @@ public final class Id3TagEditor {
             if (major == 2) {
                 fsize = ((body[pos + 3] & 0xFF) << 16) | ((body[pos + 4] & 0xFF) << 8) | (body[pos + 5] & 0xFF);
             } else {
-                fsize = major == 3 ? be32(body, pos + 4) : synchsafeLoose(body, pos + 4);
+                if (major == 3) fsize = be32(body, pos + 4);
+                else fsize = synchsafeSizes ? synchsafe(body, pos + 4) : be32(body, pos + 4);
                 fflags = ((body[pos + 8] & 0xFF) << 8) | (body[pos + 9] & 0xFF);
             }
             if (fsize < 0 || (long) pos + hdr + fsize > body.length) {
@@ -138,10 +185,15 @@ public final class Id3TagEditor {
             }
             byte[] data = new byte[fsize];
             System.arraycopy(body, pos + hdr, data, 0, fsize);
+            if (perFrameDeunsync) data = deUnsync(data);
             frames.add(new Frame(idb.toString(), fflags, data));
             pos += hdr + fsize;
         }
-        return new TagInfo(true, major, frames, audioStart);
+        // הגענו לסוף הגוף בלי ריפוד - זה תקין. אם נשארו בתים שאינם מקום לכותרת פריים - פענוח חשוד.
+        for (int i = pos; i < body.length; i++) {
+            if (body[i] != 0) throw new IOException("תגית קטועה או לא תקינה");
+        }
+        return frames;
     }
 
     /** מפענח פריים טקסט למחרוזת (null אם הפריים ריק/לא מפוענח). */
