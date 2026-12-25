@@ -3305,7 +3305,6 @@ fun SettingsScreen(
     onPickFallbackDir: () -> Unit,
     onClearFallbackDir: () -> Unit
 ) {
-    val colors = LocalAppColors.current
     val defaultRoot = AppPrefs.getDefaultRoot(context)
     val defaultRootName = remember(defaultRoot) {
         defaultRoot?.let { raw ->
@@ -3313,76 +3312,156 @@ fun SettingsScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        SectionHeader(Icons.Filled.AccountTree, "תיקיית אב קבועה")
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)
+    ) {
+        Spacer(modifier = Modifier.height(12.dp))
+        Text("הגדרות", fontSize = 32.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(start = 4.dp))
+        Spacer(modifier = Modifier.height(20.dp))
+
+        SectionHeader(Icons.Filled.FolderOpen, "מיקום קבצים")
         Spacer(modifier = Modifier.height(8.dp))
-        Surface(onClick = onPickDefaultRoot, shape = RoundedCornerShape(16.dp), color = colors.cardBg, shadowElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
-            Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(colors.newChip), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.AccountTree, contentDescription = null, tint = Primary, modifier = Modifier.size(20.dp))
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        if (defaultRoot == null) "לא נבחרה תיקייה" else (defaultRootName ?: "תיקייה נבחרה"),
-                        fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
-                    Text("תיטען אוטומטית במצב מיון סינגלים, ומשמשת בתיוג לזיהוי אמנים קיימים", fontSize = 11.sp, color = colors.mutedText)
-                }
-                Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = colors.mutedText)
-            }
+        SettingsGroup {
+            SettingsRow(
+                icon = Icons.Filled.AccountTree,
+                title = "תיקיית אב קבועה",
+                subtitle = "תיטען אוטומטית במצב מיון סינגלים, ומשמשת בתיוג לזיהוי אמנים קיימים",
+                value = if (defaultRoot == null) "לא נבחרה" else (defaultRootName ?: "נבחרה"),
+                onClick = onPickDefaultRoot
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = Icons.Filled.FolderSpecial,
+                title = "תיקייה לאמנים ללא תיקייה",
+                subtitle = "שירים של אמנים שאין להם תיקייה יישלחו לכאן, במקום ליצור תיקייה חדשה",
+                value = fallbackName ?: "לא נבחרה",
+                onClick = onPickFallbackDir,
+                onClear = if (fallbackName != null) onClearFallbackDir else null
+            )
         }
 
         Spacer(modifier = Modifier.height(24.dp))
-        SectionHeader(Icons.Filled.FolderSpecial, "תיקייה לאמנים ללא תיקייה")
+        SectionHeader(Icons.Filled.Person, "תיוג")
         Spacer(modifier = Modifier.height(8.dp))
-        Surface(onClick = onPickFallbackDir, shape = RoundedCornerShape(16.dp), color = colors.cardBg, shadowElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
-            Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(colors.newChip), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.FolderSpecial, contentDescription = null, tint = Primary, modifier = Modifier.size(20.dp))
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        fallbackName ?: "לא נבחרה תיקייה",
-                        fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
-                    Text("שירים של אמנים שאין להם תיקייה יישלחו לכאן, במקום ליצור תיקייה חדשה", fontSize = 11.sp, color = colors.mutedText)
-                }
-                if (fallbackName != null) {
-                    IconButton(onClick = onClearFallbackDir, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Filled.Close, contentDescription = "הסר", tint = colors.mutedText, modifier = Modifier.size(18.dp))
-                    }
-                } else {
-                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = colors.mutedText)
-                }
-            }
-        }
-
-
-        Spacer(modifier = Modifier.height(24.dp))
-        IgnoreListSection(context)
-
-        Spacer(modifier = Modifier.height(24.dp))
         ApprovedArtistsSection(context)
 
         Spacer(modifier = Modifier.height(24.dp))
-        AutoCleanupSection(context)
+        SectionHeader(Icons.Filled.FilterAltOff, "חריגים בסריקה")
+        Spacer(modifier = Modifier.height(8.dp))
+        IgnoreListSection(context)
 
+        Spacer(modifier = Modifier.height(24.dp))
+        SectionHeader(Icons.Filled.FolderDelete, "ניקוי")
+        Spacer(modifier = Modifier.height(8.dp))
+        AutoCleanupSection(context)
 
         Spacer(modifier = Modifier.height(24.dp))
         StorageStatsSection(context)
 
         Spacer(modifier = Modifier.height(24.dp))
-        SectionHeader(Icons.Filled.Palette, "ערכת נושא")
+        SectionHeader(Icons.Filled.Palette, "מראה")
         Spacer(modifier = Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ThemeChip("מערכת", themeModeState.value == "system") { themeModeState.value = "system"; AppPrefs.setThemeMode(context, "system") }
-            ThemeChip("בהיר", themeModeState.value == "light") { themeModeState.value = "light"; AppPrefs.setThemeMode(context, "light") }
-            ThemeChip("כהה", themeModeState.value == "dark") { themeModeState.value = "dark"; AppPrefs.setThemeMode(context, "dark") }
+        SettingsGroup {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ThemeSegment("מערכת", themeModeState.value == "system", Modifier.weight(1f)) {
+                    themeModeState.value = "system"; AppPrefs.setThemeMode(context, "system")
+                }
+                ThemeSegment("בהיר", themeModeState.value == "light", Modifier.weight(1f)) {
+                    themeModeState.value = "light"; AppPrefs.setThemeMode(context, "light")
+                }
+                ThemeSegment("כהה", themeModeState.value == "dark", Modifier.weight(1f)) {
+                    themeModeState.value = "dark"; AppPrefs.setThemeMode(context, "dark")
+                }
+            }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(40.dp))
+    }
+}
+
+// קבוצת כרטיס מעוגל אחת - כל השורות והרכיבים בהגדרות נמצאים בתוך קבוצה כזו.
+@Composable
+private fun SettingsGroup(content: @Composable () -> Unit) {
+    val colors = LocalAppColors.current
+    Surface(shape = RoundedCornerShape(20.dp), color = colors.cardBg, modifier = Modifier.fillMaxWidth()) {
+        Column { content() }
+    }
+}
+
+// שורה בקבוצה: אייקון בריבוע מעוגל, כותרת, תיאור אופציונלי, ערך נוכחי וחץ (או כפתור הסרה).
+@Composable
+private fun SettingsRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String?,
+    value: String?,
+    onClick: () -> Unit,
+    onClear: (() -> Unit)? = null
+) {
+    val colors = LocalAppColors.current
+    Surface(onClick = onClick, color = Color.Transparent, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(colors.newChip),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = Primary, modifier = Modifier.size(18.dp))
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                if (subtitle != null) {
+                    Text(subtitle, fontSize = 11.sp, color = colors.mutedText)
+                }
+                if (value != null) {
+                    Text(
+                        value, fontSize = 13.sp, color = Primary, fontWeight = FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (onClear != null) {
+                IconButton(onClick = onClear, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Filled.Close, contentDescription = "הסר", tint = colors.mutedText, modifier = Modifier.size(18.dp))
+                }
+            } else {
+                Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = colors.mutedText)
+            }
+        }
+    }
+}
+
+// מפריד דק בין שורות באותה קבוצה (מתחיל אחרי האייקון, בסגנון רשימות מודרניות).
+@Composable
+private fun SettingsDivider() {
+    val colors = LocalAppColors.current
+    Box(
+        modifier = Modifier.fillMaxWidth().padding(start = 62.dp).height(1.dp).background(colors.newChip)
+    )
+}
+
+// כפתור אחד בבורר ערכת הנושא (מקטע בתוך שורה אחת).
+@Composable
+private fun ThemeSegment(label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val colors = LocalAppColors.current
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) Primary else colors.newChip,
+        modifier = modifier
+    ) {
+        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+            Text(
+                label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                color = if (selected) Color.White else colors.mutedText
+            )
+        }
     }
 }
 
@@ -3563,13 +3642,18 @@ private fun formatBytes(bytes: Long): String {
 @Composable
 fun AutoCleanupSection(context: Context) {
     val colors = LocalAppColors.current
-
-    SectionHeader(Icons.Filled.FolderDelete, "ניקוי תיקיות ריקות")
-    Spacer(modifier = Modifier.height(8.dp))
-    Surface(shape = RoundedCornerShape(16.dp), color = colors.cardBg, shadowElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
-        Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Filled.FolderDelete, contentDescription = null, tint = colors.mutedText, modifier = Modifier.size(20.dp))
-            Spacer(modifier = Modifier.width(10.dp))
+    SettingsGroup {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(colors.newChip),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Filled.FolderDelete, contentDescription = null, tint = Primary, modifier = Modifier.size(18.dp))
+            }
+            Spacer(modifier = Modifier.width(12.dp))
             Text(
                 "כשתיקיית מקור מתרוקנת לגמרי לאחר מיון, האפליקציה תציע למחוק אותה - ולעולם לא תמחק באופן אוטומטי",
                 fontSize = 12.sp, color = colors.mutedText, modifier = Modifier.weight(1f)
@@ -3578,71 +3662,74 @@ fun AutoCleanupSection(context: Context) {
     }
 }
 
-// רשימת חריגים: שמות קבצים / מילות מפתח / סיומות שהסריקה (גם שינוי שמות וגם
-// מיון) תמיד תתעלם מהן. נשמר ב-AppPrefs ונקרא מחדש בכל סריקה (ראה isIgnoredFile).
+// רכיב רשימה מתוקן אחד לשני המסכים (חריגים ואמנים מאושרים): שדה הוספה, ורשימת פריטים להסרה.
 @Composable
-fun IgnoreListSection(context: Context) {
+private fun EditableListCard(
+    description: String,
+    placeholder: String,
+    load: () -> List<String>,
+    normalize: (String) -> String,
+    save: (List<String>) -> Unit
+) {
     val colors = LocalAppColors.current
-    var items by remember { mutableStateOf(AppPrefs.getIgnoreList(context)) }
-    var newPattern by remember { mutableStateOf("") }
+    var items by remember { mutableStateOf(load()) }
+    var input by remember { mutableStateOf("") }
 
-    SectionHeader(
-        Icons.Filled.FilterAltOff, "רשימת חריגים לסריקה",
-        "שמות קבצים, מילות מפתח או סיומות - קבצים שהשם שלהם מכיל אחד מאלה תמיד ידולגו בסריקה"
-    )
-    Spacer(modifier = Modifier.height(10.dp))
-
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Surface(shape = RoundedCornerShape(12.dp), color = colors.cardBg, shadowElevation = 1.dp, modifier = Modifier.weight(1f)) {
-            BasicTextField(
-                value = newPattern,
-                onValueChange = { newPattern = it },
-                singleLine = true,
-                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp, color = if (colors.isDark) Color.White else Color.Black),
-                cursorBrush = androidx.compose.ui.graphics.SolidColor(Primary),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
-                decorationBox = { innerTextField ->
-                    Box {
-                        if (newPattern.isEmpty()) {
-                            Text("למשל: .tmp, demo, טיוטה", fontSize = 13.sp, color = colors.mutedText)
+    SettingsGroup {
+        Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+            Text(description, fontSize = 11.sp, color = colors.mutedText)
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(shape = RoundedCornerShape(12.dp), color = colors.newChip, modifier = Modifier.weight(1f)) {
+                    BasicTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(
+                            fontSize = 14.sp, color = if (colors.isDark) Color.White else Color.Black
+                        ),
+                        cursorBrush = androidx.compose.ui.graphics.SolidColor(Primary),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 11.dp),
+                        decorationBox = { innerTextField ->
+                            Box {
+                                if (input.isEmpty()) {
+                                    Text(placeholder, fontSize = 14.sp, color = colors.mutedText)
+                                }
+                                innerTextField()
+                            }
                         }
-                        innerTextField()
-                    }
+                    )
                 }
-            )
-        }
-        Spacer(modifier = Modifier.width(8.dp))
-        Surface(
-            onClick = {
-                val trimmed = newPattern.trim()
-                if (trimmed.isNotEmpty() && trimmed !in items) {
-                    items = items + trimmed
-                    AppPrefs.setIgnoreList(context, items)
-                    newPattern = ""
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    onClick = {
+                        val v = normalize(input.trim())
+                        if (v.isNotEmpty() && items.none { it.equals(v, ignoreCase = true) }) {
+                            items = items + v
+                            save(items)
+                            input = ""
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    color = Primary
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = "הוסף", tint = Color.White, modifier = Modifier.padding(11.dp).size(20.dp))
                 }
-            },
-            shape = RoundedCornerShape(12.dp), color = Primary
-        ) {
-            Icon(Icons.Filled.Add, contentDescription = "הוסף", tint = Color.White, modifier = Modifier.padding(10.dp).size(20.dp))
-        }
-    }
-
-    if (items.isNotEmpty()) {
-        Spacer(modifier = Modifier.height(10.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items.forEach { pattern ->
-                Surface(shape = RoundedCornerShape(10.dp), color = colors.newChip, modifier = Modifier.fillMaxWidth()) {
+            }
+            if (items.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                items.forEach { entry ->
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(pattern, fontSize = 13.sp, color = Primary, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Text(entry, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                         IconButton(
                             onClick = {
-                                items = items.filter { it != pattern }
-                                AppPrefs.setIgnoreList(context, items)
+                                items = items.filter { it != entry }
+                                save(items)
                             },
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(28.dp)
                         ) {
                             Icon(Icons.Filled.Close, contentDescription = "הסר", tint = colors.mutedText, modifier = Modifier.size(16.dp))
                         }
@@ -3651,98 +3738,46 @@ fun IgnoreListSection(context: Context) {
             }
         }
     }
+}
+
+// רשימת חריגים: שמות קבצים / מילות מפתח / סיומות שהסריקה (גם שינוי שמות וגם
+// מיון) תמיד תתעלם מהן. נשמר ב-AppPrefs ונקרא מחדש בכל סריקה (ראה isIgnoredFile).
+@Composable
+fun IgnoreListSection(context: Context) {
+    EditableListCard(
+        description = "שמות קבצים, מילות מפתח או סיומות - קבצים שהשם שלהם מכיל אחד מאלה ידולגו בסריקה",
+        placeholder = "למשל: .tmp, demo, טיוטה",
+        load = { AppPrefs.getIgnoreList(context) },
+        normalize = { it },
+        save = { AppPrefs.setIgnoreList(context, it) }
+    )
 }
 
 // אמנים מאושרים (תיוג): שמות שהמשתמש אישר כ"אמן יחיד" - לא יסומנו כחשודים
 // במסך התיוג, גם אם מופיעה בהם מילה שמתחילה ב-ו' (למשל "ארי וויס").
 @Composable
 fun ApprovedArtistsSection(context: Context) {
-    val colors = LocalAppColors.current
-    var items by remember { mutableStateOf(AppPrefs.getApprovedArtists(context)) }
-    var newName by remember { mutableStateOf("") }
-
-    SectionHeader(
-        Icons.Filled.Person, "אמנים מאושרים לתיוג",
-        "שמות שהם אמן אחד (למשל \"ארי וויס\") - לא יסומנו כ\"אולי כמה אמנים\" במסך התיוג"
+    EditableListCard(
+        description = "שמות שהם אמן אחד (למשל \"ארי וויס\") - לא יסומנו כ\"אולי כמה אמנים\" במסך התיוג",
+        placeholder = "שם אמן, למשל: ארי וויס",
+        load = { AppPrefs.getApprovedArtists(context) },
+        normalize = { normalizeName(it) },
+        save = { AppPrefs.setApprovedArtists(context, it) }
     )
-    Spacer(modifier = Modifier.height(10.dp))
-
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Surface(shape = RoundedCornerShape(12.dp), color = colors.cardBg, shadowElevation = 1.dp, modifier = Modifier.weight(1f)) {
-            BasicTextField(
-                value = newName,
-                onValueChange = { newName = it },
-                singleLine = true,
-                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp, color = if (colors.isDark) Color.White else Color.Black),
-                cursorBrush = androidx.compose.ui.graphics.SolidColor(Primary),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
-                decorationBox = { innerTextField ->
-                    Box {
-                        if (newName.isEmpty()) {
-                            Text("שם אמן, למשל: ארי וויס", fontSize = 13.sp, color = colors.mutedText)
-                        }
-                        innerTextField()
-                    }
-                }
-            )
-        }
-        Spacer(modifier = Modifier.width(8.dp))
-        Surface(
-            onClick = {
-                val name = normalizeName(newName)
-                if (name.isNotEmpty() && items.none { it.equals(name, ignoreCase = true) }) {
-                    items = items + name
-                    AppPrefs.setApprovedArtists(context, items)
-                    newName = ""
-                }
-            },
-            shape = RoundedCornerShape(12.dp), color = Primary
-        ) {
-            Icon(Icons.Filled.Add, contentDescription = "הוסף", tint = Color.White, modifier = Modifier.padding(10.dp).size(20.dp))
-        }
-    }
-
-    if (items.isNotEmpty()) {
-        Spacer(modifier = Modifier.height(10.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items.forEach { name ->
-                Surface(shape = RoundedCornerShape(10.dp), color = colors.newChip, modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(name, fontSize = 13.sp, color = Primary, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                        IconButton(
-                            onClick = {
-                                items = items.filter { it != name }
-                                AppPrefs.setApprovedArtists(context, items)
-                            },
-                            modifier = Modifier.size(22.dp)
-                        ) {
-                            Icon(Icons.Filled.Close, contentDescription = "הסר", tint = colors.mutedText, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
-// כותרת אחידה לכל סקשן במסך ההגדרות - אייקון בעיגול קטן + כותרת, ותת-כותרת
-// אופציונלית. כך כל הסקשנים נראים כמו "אותה שפה", ולא כל אחד מעוצב קצת אחרת.
+// כותרת סקשן בסגנון מודרני: אייקון קטן וטקסט אפור דק, בלי עיגולים כבדים.
 @Composable
 fun SectionHeader(icon: ImageVector, title: String, description: String? = null) {
     val colors = LocalAppColors.current
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(modifier = Modifier.size(22.dp).clip(CircleShape).background(colors.newChip), contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = null, tint = Primary, modifier = Modifier.size(12.dp))
-        }
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(title, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = colors.mutedText)
+    Row(modifier = Modifier.padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, contentDescription = null, tint = colors.mutedText, modifier = Modifier.size(15.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.mutedText)
     }
     if (description != null) {
         Spacer(modifier = Modifier.height(4.dp))
-        Text(description, fontSize = 11.sp, color = colors.mutedText, modifier = Modifier.padding(start = 30.dp))
+        Text(description, fontSize = 11.sp, color = colors.mutedText, modifier = Modifier.padding(start = 4.dp))
     }
 }
 
