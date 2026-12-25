@@ -3359,14 +3359,6 @@ fun SettingsScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
-        SectionHeader(Icons.Filled.Palette, "ערכת נושא")
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ThemeChip("מערכת", themeModeState.value == "system") { themeModeState.value = "system"; AppPrefs.setThemeMode(context, "system") }
-            ThemeChip("בהיר", themeModeState.value == "light") { themeModeState.value = "light"; AppPrefs.setThemeMode(context, "light") }
-            ThemeChip("כהה", themeModeState.value == "dark") { themeModeState.value = "dark"; AppPrefs.setThemeMode(context, "dark") }
-        }
 
         Spacer(modifier = Modifier.height(24.dp))
         IgnoreListSection(context)
@@ -3377,8 +3369,18 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(24.dp))
         AutoCleanupSection(context)
 
+
         Spacer(modifier = Modifier.height(24.dp))
         StorageStatsSection(context)
+
+        Spacer(modifier = Modifier.height(24.dp))
+        SectionHeader(Icons.Filled.Palette, "ערכת נושא")
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ThemeChip("מערכת", themeModeState.value == "system") { themeModeState.value = "system"; AppPrefs.setThemeMode(context, "system") }
+            ThemeChip("בהיר", themeModeState.value == "light") { themeModeState.value = "light"; AppPrefs.setThemeMode(context, "light") }
+            ThemeChip("כהה", themeModeState.value == "dark") { themeModeState.value = "dark"; AppPrefs.setThemeMode(context, "dark") }
+        }
 
         Spacer(modifier = Modifier.height(16.dp))
     }
@@ -4375,10 +4377,14 @@ fun performRename(context: Context, folderUri: Uri, items: List<RenameItem>, onP
     val oldNames = items.map { it.oldName }.toSet()
     val batchOldKeys = items.map { normalizeName(it.oldName).lowercase() }.toSet()
     val needsTwoPhase = items.any { it.newName in oldNames }
+    // השם הזמני של כל פריט שהועבר בשלב הראשון (null = לא הועבר). נשמר כדי לאתר את הקובץ
+    // גם אם מזהה המסמך ב-SAF השתנה אחרי השינוי, ולהחזיר אותו אם השינוי הסופי נכשל.
+    val tempNames = arrayOfNulls<String>(items.size)
     if (needsTwoPhase) {
         items.forEachIndexed { index, item ->
+            val tmp = "__tmp_rename_${System.currentTimeMillis()}_$index"
             try {
-                item.documentFile.renameTo("__tmp_rename_${System.currentTimeMillis()}_$index")
+                if (item.documentFile.renameTo(tmp)) tempNames[index] = tmp
             } catch (e: Exception) {
                 // אם זה נכשל, ננסה בכל זאת את השינוי הסופי בהמשך - עדיף ניסיון מאשר ויתור
             }
@@ -4387,39 +4393,60 @@ fun performRename(context: Context, folderUri: Uri, items: List<RenameItem>, onP
 
     items.forEachIndexed { index, item ->
         onProgress(index + 1, total)
+        val tmp = tempNames[index]
+        val current: DocumentFile =
+            (if (tmp != null) tree?.findChildByName(tmp) else null) ?: item.documentFile
+        // מחזיר את הפריט לשמו המקורי אם השינוי הסופי נכשל (כדי שלא יישאר בשם זמני)
+        fun restoreTemp() {
+            if (tmp != null) {
+                try { current.renameTo(item.oldName) } catch (e: Exception) { }
+            }
+        }
+        // קובץ זר שתפוס בשם היעד: מועבר לשם זמני ונמחק רק אחרי שהשינוי הסופי הצליח
+        var parked: DocumentFile? = null
         try {
             // אם קובץ "זר" (לא שייך לבאטץ' הזה) כבר תפוס בשם היעד - המשתמש כבר
             // אישר לדרוס אותו בדיאלוג הכפילויות (אחרת הפריט הזה היה מסונן
-            // החוצה לפני שהגענו לכאן), אז מוחקים אותו לפני השינוי - כדי ש-
-            // renameTo לא ייכשל או יתנהג בצורה לא צפויה מול ספק SAF כזה או אחר.
-            // בטיחות: נמחק אך ורק קובץ ששמו זהה בדיוק לשם היעד, ושאינו חלק מהבאטץ'
-            // עצמו. קובץ ב"שם דומה" (רישיות/רווחים שונים) או פריט מהבאטץ שהשינוי
-            // הזמני שלו נכשל - לא נמחקים בשקט; הפריט נכשל עם הודעה, והנתונים נשארים.
+            // החוצה לפני שהגענו לכאן). בטיחות: נוגעים אך ורק בקובץ ששמו זהה בדיוק לשם היעד,
+            // ושאינו חלק מהבאטץ' עצמו. קובץ ב"שם דומה" (רישיות/רווחים שונים) או פריט מהבאטץ'
+            // לא נמחקים בשקט; הפריט נכשל עם הודעה, והנתונים נשארים.
             val conflicting = tree?.findChildByName(item.newName)
-            if (conflicting != null && conflicting.uri != item.documentFile.uri) {
+            if (conflicting != null && conflicting.uri != current.uri) {
                 val conflictName = conflicting.name ?: ""
                 val keyName = normalizeName(conflictName).lowercase()
                 if (conflictName != item.newName) {
+                    restoreTemp()
                     failures.add(FailureDetail(item.oldName, "קיים קובץ בשם דומה: $conflictName"))
                     return@forEachIndexed
                 }
                 if (keyName in batchOldKeys) {
+                    restoreTemp()
                     failures.add(FailureDetail(item.oldName, "היעד תפוס בקובץ אחר מהקבוצה הנוכחית"))
                     return@forEachIndexed
                 }
-                if (!conflicting.delete()) {
+                val parkName = "__tmp_conflict_${System.currentTimeMillis()}_$index"
+                if (!conflicting.renameTo(parkName)) {
+                    restoreTemp()
                     failures.add(FailureDetail(item.oldName, "לא ניתן להחליף את הקובץ הקיים"))
                     return@forEachIndexed
                 }
+                parked = tree?.findChildByName(parkName) ?: conflicting
             }
 
-            if (item.documentFile.renameTo(item.newName)) {
+            if (current.renameTo(item.newName)) {
+                // השינוי הצליח - רק עכשיו מוחקים את הקובץ שנדרס
+                parked?.delete()
                 success++
                 records.add(item.newName to item.oldName)
             } else {
+                // השינוי נכשל - מחזירים את הקובץ הזר ואת הפריט לשמותיהם המקוריים
+                parked?.renameTo(item.newName)
+                restoreTemp()
                 failures.add(FailureDetail(item.oldName, "שינוי השם נכשל"))
             }
         } catch (e: Exception) {
+            try { parked?.renameTo(item.newName) } catch (ex: Exception) { }
+            restoreTemp()
             failures.add(FailureDetail(item.oldName, e.message ?: "שגיאה לא ידועה"))
         }
     }
@@ -4756,7 +4783,8 @@ fun performSort(
                 failures.add(FailureDetail(item.fileName, "לא ניתן לכתוב לקובץ היעד"))
                 return@forEachIndexed
             }
-            val bytesCopied = input.use { inp -> output.use { out -> inp.copyTo(out) } }
+            val srcCrc = java.util.zip.CRC32()
+            val bytesCopied = input.use { inp -> output.use { out -> java.util.zip.CheckedInputStream(inp, srcCrc).copyTo(out) } }
 
             // בדיקת תקינות: משווים את כמות הבתים שבאמת הועתקו מול גודל קובץ
             // היעד בפועל (גודל המקור מה-SAF לא אמין - חלק מהספקים מדווחים 0).
@@ -4764,6 +4792,22 @@ fun performSort(
             if (destLength != bytesCopied) {
                 newFile.delete()
                 failures.add(FailureDetail(item.fileName, "אימות תקינות נכשל - הגדלים אינם תואמים (המקור לא נפגע)"))
+                return@forEachIndexed
+            }
+
+            // אימות תוכן: משווים CRC של היעד מול המקור (אורך בלבד לא מספיק - העתקה פגומה באורך נכון עוברת).
+            val destCrc = try {
+                context.contentResolver.openInputStream(newFile.uri)?.use { s ->
+                    val c = java.util.zip.CRC32()
+                    val buf = ByteArray(64 * 1024)
+                    var r: Int
+                    while (s.read(buf).also { r = it } > 0) c.update(buf, 0, r)
+                    c.value
+                }
+            } catch (e: Exception) { null }
+            if (destCrc == null || destCrc != srcCrc.value) {
+                newFile.delete()
+                failures.add(FailureDetail(item.fileName, "אימות תוכן נכשל - ה-CRC אינו תואם (המקור לא נפגע)"))
                 return@forEachIndexed
             }
 
