@@ -12,7 +12,8 @@ android {
         minSdk 26
         targetSdk 34
         // עולה בכל בנייה ב-GitHub, כדי שההתקנה תמיד תיחשב עדכון
-        versionCode Integer.parseInt(System.getenv("GITHUB_RUN_NUMBER") ?: "1")
+        // בנייה ב-GitHub: מספר הריצה. בנייה מקומית: זמן ה-Unix בשניות, כך שתמיד גבוה מהגרסה הקודמת
+        versionCode System.getenv("GITHUB_RUN_NUMBER") != null ? Integer.parseInt(System.getenv("GITHUB_RUN_NUMBER")) : (int) (System.currentTimeMillis() / 1000L)
         versionName "1.0"
     }
 
