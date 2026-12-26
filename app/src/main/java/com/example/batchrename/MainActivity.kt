@@ -312,6 +312,7 @@ data class HistoryEntry(
 
 // ==================== הגדרות + היסטוריה (SharedPreferences) ====================
 private const val PREFS_NAME = "batch_rename_prefs"
+private const val KEY_TAGGED_FILES = "tagged_files_v1"
 private const val KEY_DEFAULT_ROOT = "default_root_uri"
 private const val KEY_THEME_MODE = "theme_mode"
 private const val KEY_HISTORY = "history_entries"
@@ -324,6 +325,18 @@ private const val MAX_HISTORY_ENTRIES = 25
 
 object AppPrefs {
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    // קבצים שתויגו באפליקציה: מזהה הקובץ -> שם תיקיית האמן (כמו במיון). מאפשר למיין קובץ גם בלי המילה "סינגלים".
+    fun rememberTagged(context: Context, uri: String, folderName: String) {
+        val obj = try { JSONObject(prefs(context).getString(KEY_TAGGED_FILES, null) ?: "{}") } catch (e: Exception) { JSONObject() }
+        obj.put(uri, folderName)
+        prefs(context).edit().putString(KEY_TAGGED_FILES, obj.toString()).apply()
+    }
+
+    fun taggedFolderFor(context: Context, uri: String): String? {
+        val raw = prefs(context).getString(KEY_TAGGED_FILES, null) ?: return null
+        return try { JSONObject(raw).optString(uri, "").takeIf { it.isNotBlank() } } catch (e: Exception) { null }
+    }
 
     fun getDefaultRoot(context: Context): String? = prefs(context).getString(KEY_DEFAULT_ROOT, null)
     fun setDefaultRoot(context: Context, uri: String?) {
@@ -4525,6 +4538,10 @@ private fun collectAudioFiles(dir: DocumentFile, acc: MutableList<DocumentFile>)
     }
 }
 
+// האמן של קובץ למיון: לפי המילה "סינגלים" בתגית, ואם אין - לפי הקבצים שתויגו באפליקציה
+internal fun artistForSortFile(context: Context, uri: Uri): String? =
+    extractArtistFromTags(context, uri) ?: AppPrefs.taggedFolderFor(context, uri.toString())
+
 private fun extractArtistFromTags(context: Context, uri: Uri): String? {
     val retriever = MediaMetadataRetriever()
     return try {
@@ -4556,7 +4573,7 @@ internal fun normalizeName(raw: String): String = raw.trim().replace(Regex("\\s+
 // בתו בטוח - כדי שספק האחסון לא "ינקה" אותם בעצמו בשקט בזמן יצירת תיקייה. בלי
 // זה, חיפוש התיקייה בפעם הבאה (לפי השם המקורי מהתגית) לא היה מוצא את התיקייה
 // שבאמת נוצרה (עם השם המנוקה), ויוצר תיקיית אמן כפולה בכל סריקה.
-private fun sanitizeFileName(raw: String): String = raw.replace(Regex("[/\\\\:*?\"<>|]"), "_")
+internal fun sanitizeFileName(raw: String): String = raw.replace(Regex("[/\\\\:*?\"<>|]"), "_")
 
 // מחפש תת-תיקייה לפי שם, בהתעלם מרווחים מיותרים ומרישיות.
 internal fun DocumentFile.findChildByName(name: String): DocumentFile? {
@@ -4614,7 +4631,7 @@ private fun resolveArtistPlacement(context: Context, rootTree: DocumentFile, let
         ArtistPlacement(artistDir, placeDirectly = false, willCreateFolder = false)
     } else {
         val hasLooseSingles = children.any { f ->
-            f.isFile && isAudioFile(f.name) && extractArtistFromTags(context, f.uri) != null
+            f.isFile && isAudioFile(f.name) && artistForSortFile(context, f.uri) != null
         }
         if (hasLooseSingles) {
             ArtistPlacement(artistDir, placeDirectly = true, willCreateFolder = false)
@@ -4662,7 +4679,7 @@ suspend fun scanSortFolder(
                 semaphore.withPermit {
                     val name = file.name
                     val item = if (name != null) {
-                        val artist = extractArtistFromTags(context, file.uri)
+                        val artist = artistForSortFile(context, file.uri)
                         val letter = artist?.firstOrNull()?.toString()
                         if (artist != null && letter != null) {
                             val placement = resolveArtistPlacement(context, rootTree, letter, artist)
