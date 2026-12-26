@@ -1568,14 +1568,14 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
         // כשיש רשימת תוצאות על המסך, הכותרת מצטמצמת כדי לפנות מקום לתוכן.
         val hasListShowing = (mode == AppMode.RENAME && renameItems.isNotEmpty()) || (mode == AppMode.SORT && sortItems.isNotEmpty()) ||
             (mode == AppMode.TAG && tagItems.isNotEmpty())
-        val headerVPad = if (hasListShowing && !searchExpanded) 10.dp else 16.dp
+        val headerVPad = if (hasListShowing && !searchExpanded) 6.dp else 10.dp
         val headerFg = if (colors.isDark) Color.White else Color.Black
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(colors.bg)
-                .padding(horizontal = 18.dp, vertical = headerVPad)
+                .background(colors.cardBg)
+                .padding(horizontal = 14.dp, vertical = headerVPad)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -1589,19 +1589,6 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                                 Icon(Icons.Filled.ArrowBack, contentDescription = "חזרה", tint = headerFg)
                             }
                             Spacer(modifier = Modifier.width(6.dp))
-                        } else {
-                            Box(
-                                modifier = Modifier.size(34.dp).clip(CircleShape).background(colors.oldChip),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_launcher_foreground),
-                                    contentDescription = null,
-                                    tint = Primary,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(10.dp))
                         }
                         Column {
                             Text(
@@ -1614,7 +1601,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                                     AppMode.HISTORY -> "היסטוריית פעולות"
                                     null -> APP_NAME
                                 },
-                                color = headerFg, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                                color = headerFg, fontSize = 24.sp, fontWeight = FontWeight.Bold,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis
                             )
                             val subtitle = when (mode) {
@@ -1625,13 +1612,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                             }
                             if (subtitle != null && !hasListShowing) {
                                 Spacer(modifier = Modifier.height(3.dp))
-                                Surface(shape = RoundedCornerShape(50), color = colors.oldChip) {
-                                    Text(
-                                        subtitle,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                        color = headerFg, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1
-                                    )
-                                }
+                                Text(subtitle, color = colors.mutedText, fontSize = 14.sp, maxLines = 1)
                             }
                         }
                     }
