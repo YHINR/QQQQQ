@@ -1704,7 +1704,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
         ) { targetMode ->
             val currentMode = targetMode // תמונת מצב קבועה לאורך כל האנימציה הנוכחית
             Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)
             ) {
             when (currentMode) {
 
@@ -1818,7 +1818,7 @@ fun BatchRenameScreen(initialModeExtra: MutableState<String?>, themeModeState: M
                                 renameItems.isEmpty() -> EmptyState(Icons.Filled.SearchOff, "לא נמצאו קבצים תואמים")
                                 else -> LazyColumn(
                                     modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                     contentPadding = PaddingValues(bottom = 18.dp)
                                 ) {
                                     items(filteredRename) { item -> FileRenameCard(item, haptics) }
@@ -2589,16 +2589,6 @@ fun EmptyFolderPrompt(
 ) {
     val colors = LocalAppColors.current
     Box(modifier = Modifier.fillMaxSize()) {
-        Icon(
-            icon,
-            contentDescription = null,
-            tint = colors.newChip.copy(alpha = if (colors.isDark) 0.5f else 0.7f),
-            modifier = Modifier
-                .size(280.dp)
-                .align(Alignment.BottomCenter)
-                .offset(y = 70.dp)
-        )
-
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -2704,19 +2694,19 @@ fun HeaderSearchField(value: String, placeholder: String, onChange: (String) -> 
 // אפשרות נוספת למצב שינוי שמות: המרת קו תחתון (_) לרווח בשם הקובץ.
 @Composable
 fun RenameOptionsRow(underscoreToSpace: Boolean, onToggle: (Boolean) -> Unit) {
-    val colors = LocalAppColors.current
-    Surface(shape = RoundedCornerShape(14.dp), color = colors.cardBg, shadowElevation = 0.dp, modifier = Modifier.fillMaxWidth()) {
+    IosGroup {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Filled.SpaceBar, contentDescription = null, tint = if (underscoreToSpace) Primary else colors.mutedText, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                "המר קו תחתון ( _ ) לרווח",
-                fontSize = 12.sp, fontWeight = FontWeight.Medium, color = if (underscoreToSpace) Primary else colors.mutedText,
-                modifier = Modifier.weight(1f)
-            )
+            Box(
+                modifier = Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).background(IosBlue),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Filled.SpaceBar, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Text("המר קו תחתון ( _ ) לרווח", fontSize = 17.sp, modifier = Modifier.weight(1f))
             Switch(
                 checked = underscoreToSpace,
                 onCheckedChange = onToggle,
@@ -2730,28 +2720,18 @@ fun RenameOptionsRow(underscoreToSpace: Boolean, onToggle: (Boolean) -> Unit) {
 fun SelectAllRow(checkedCount: Int, total: Int, allSelected: Boolean, onToggle: () -> Unit) {
     val colors = LocalAppColors.current
     Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Surface(
-            onClick = onToggle, shape = RoundedCornerShape(50), color = if (allSelected) colors.oldChip else Primary,
-            border = if (colors.isDark && allSelected) BorderStroke(1.dp, colors.mutedText.copy(alpha = 0.35f)) else null
-        ) {
-            Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    if (allSelected) Icons.Filled.RemoveDone else Icons.Filled.DoneAll,
-                    contentDescription = null, tint = if (allSelected) colors.mutedText else Color.White, modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    if (allSelected) "בטל הכל" else "בחר הכל",
-                    fontSize = 13.sp, fontWeight = FontWeight.Bold, color = if (allSelected) colors.mutedText else Color.White
-                )
-            }
+        Surface(onClick = onToggle, color = Color.Transparent) {
+            Text(
+                if (allSelected) "בטל הכל" else "בחר הכל",
+                fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Primary,
+                modifier = Modifier.padding(vertical = 6.dp)
+            )
         }
-        Surface(shape = RoundedCornerShape(50), color = Primary) {
-            Text("$checkedCount / $total", modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
-        }
+        Text("$checkedCount מתוך $total נבחרו", fontSize = 13.sp, color = colors.mutedText)
     }
 }
 
@@ -2759,13 +2739,13 @@ fun SelectAllRow(checkedCount: Int, total: Int, allSelected: Boolean, onToggle: 
 fun ConfirmButton(label: String, enabled: Boolean, onClick: () -> Unit) {
     val colors = LocalAppColors.current
     Surface(
-        onClick = onClick, enabled = enabled, shape = RoundedCornerShape(12.dp),
-        color = if (enabled) Primary else colors.mutedText.copy(alpha = 0.3f), modifier = Modifier.fillMaxWidth()
+        onClick = onClick, enabled = enabled, shape = RoundedCornerShape(14.dp),
+        color = if (enabled) Primary else colors.mutedText.copy(alpha = 0.3f), modifier = Modifier.fillMaxWidth().height(52.dp)
     ) {
-        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White)
             Spacer(modifier = Modifier.width(8.dp))
-            Text(label, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Text(label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
         }
     }
 }
@@ -2897,7 +2877,7 @@ fun FileRenameCard(item: RenameItem, haptics: androidx.compose.ui.hapticfeedback
         shape = RoundedCornerShape(12.dp), color = colors.cardBg, shadowElevation = 0.dp,
         modifier = Modifier.fillMaxWidth().animateContentSize()
     ) {
-        Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = item.checked.value, onCheckedChange = null, colors = CheckboxDefaults.colors(checkedColor = Primary, uncheckedColor = colors.mutedText, checkmarkColor = Color.White))
             Spacer(modifier = Modifier.width(4.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -3264,17 +3244,17 @@ fun EditableNameRow(label: String, state: MutableState<String>) {
 fun ContinueButton(label: String, icon: ImageVector, enabled: Boolean, onClick: () -> Unit) {
     val colors = LocalAppColors.current
     Surface(
-        onClick = onClick, enabled = enabled, shape = RoundedCornerShape(12.dp),
+        onClick = onClick, enabled = enabled, shape = RoundedCornerShape(14.dp),
         color = if (enabled) Primary else colors.mutedText.copy(alpha = 0.3f),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().height(52.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+            modifier = Modifier.fillMaxSize(),
             horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
             Spacer(modifier = Modifier.width(8.dp))
-            Text(label, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Text(label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
         }
     }
 }
@@ -3309,7 +3289,7 @@ fun SettingsScreen(
             .fillMaxSize()
             .background(colors.bg)
             .verticalScroll(rememberScrollState())
-            .padding(bottom = 40.dp)
+            .padding(start = 12.dp, end = 12.dp, bottom = 40.dp)
     ) {
         Text(
             "הגדרות",
@@ -3369,7 +3349,7 @@ private fun IosHeader(text: String) {
         text,
         fontSize = 13.sp,
         color = colors.mutedText,
-        modifier = Modifier.padding(start = 32.dp, end = 32.dp, top = 24.dp, bottom = 6.dp)
+        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 6.dp)
     )
 }
 
@@ -3382,7 +3362,7 @@ private fun IosFooter(text: String) {
         fontSize = 13.sp,
         lineHeight = 18.sp,
         color = colors.mutedText,
-        modifier = Modifier.padding(start = 32.dp, end = 32.dp, top = 6.dp)
+        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp)
     )
 }
 
@@ -3393,7 +3373,6 @@ fun IosGroup(content: @Composable () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(colors.cardBg)
     ) {
@@ -4027,7 +4006,6 @@ fun HistoryRow(
 
     Surface(
         shape = RoundedCornerShape(14.dp), color = colors.cardBg, shadowElevation = 0.dp,
-        border = BorderStroke(1.5.dp, Primary.copy(alpha = if (colors.isDark) 0.65f else 0.45f)),
         modifier = Modifier.fillMaxWidth().animateContentSize()
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
