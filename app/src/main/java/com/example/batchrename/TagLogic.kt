@@ -101,7 +101,12 @@ fun tagAlbumFor(artist: String, off: Set<String>, singles: Boolean): String {
     if (selected.size == parts.names.size && singles) return tagAlbumFor(artist)
     val sb = StringBuilder()
     selected.forEachIndexed { k, idx ->
-        if (k == 0) sb.append(parts.names[idx]) else sb.append(joinWithSep(parts.seps[idx - 1])).append(parts.names[idx])
+        when {
+            k == 0 -> sb.append(parts.names[idx])
+            // שני אמנים: מחברים ביניהם ב-"&" תמיד
+            selected.size == 2 -> sb.append(" & ").append(parts.names[idx])
+            else -> sb.append(joinWithSep(parts.seps[idx - 1])).append(parts.names[idx])
+        }
     }
     if (singles) sb.append(' ').append(SINGLES_WORD)
     return sb.toString()
@@ -109,6 +114,12 @@ fun tagAlbumFor(artist: String, off: Set<String>, singles: Boolean): String {
 
 fun tagAlbumFor(item: TagItem): String =
     tagAlbumFor(normalizeName(item.artist.value), item.albumOff.value, item.albumSingles.value)
+
+// שם האמן בתגיות (אמן ואמן האלבום): כששני אמנים, מחברים ביניהם ב-"&". שלושה ויותר - כמו שנכתב.
+fun tagArtistFor(artist: String): String {
+    val parts = splitArtistParts(artist)
+    return if (parts.names.size == 2) "${parts.names[0]} & ${parts.names[1]}" else artist
+}
 
 // השנה הנוכחית (לועזית, 4 ספרות) - נכתבת לשדה השנה בכל קובץ שמתויג.
 fun tagYearNow(): String = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR).toString()
@@ -221,7 +232,12 @@ private fun buildTagItem(
     }
 
     val flagged = issue != null || artistSuspicion(artist, knownArtists, approvedArtists) != null
-    return TagItem(doc, child.name, current, mutableStateOf(artist), mutableStateOf(title), issue, mutableStateOf(!flagged))
+    // כששם האמן מכיל כמה אמנים, המתג "סינגלים" כבוי כברירת מחדל (המשתמש יכול להדליק אותו במסך התיוג)
+    val multiArtists = splitArtistParts(normalizeName(artist)).names.size >= 2
+    return TagItem(
+        doc, child.name, current, mutableStateOf(artist), mutableStateOf(title), issue, mutableStateOf(!flagged),
+        mutableStateOf(emptySet()), mutableStateOf(!multiArtists)
+    )
 }
 
 private fun readCurrentTags(context: Context, doc: DocumentFile): TagCurrent {
@@ -312,15 +328,18 @@ fun performTag(context: Context, items: List<TagItem>, shouldCancel: () -> Boole
                 major,
                 kept + listOf(
                     Id3TagEditor.textFrame(ids[0], title),
-                    Id3TagEditor.textFrame(ids[1], artist),
+                    Id3TagEditor.textFrame(ids[1], tagArtistFor(artist)),
                     Id3TagEditor.textFrame(ids[2], album),
-                    Id3TagEditor.textFrame(ids[3], artist),
+                    Id3TagEditor.textFrame(ids[3], tagArtistFor(artist)),
                     Id3TagEditor.latin1Frame(ids[4], year)
                 )
             )
         }
         if (error == null) {
             success++
+            // שם התיקייה לאמן (בלי המילה "סינגלים"), כמו שהמיון מחפש אותו
+            val folderName = sanitizeFileName(normalizeName(album.replace(SINGLES_WORD, "").trim().trim(',').trim()))
+            if (folderName.isNotBlank()) AppPrefs.rememberTagged(context, item.documentFile.uri.toString(), folderName)
             records.add(TagRecord(item.fileName, oldSerialized, "כותרת: $title · אמן: $artist · אלבום: $album · שנה: $year"))
         } else {
             failures.add(FailureDetail(item.fileName, error))
